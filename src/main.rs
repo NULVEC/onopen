@@ -2,8 +2,9 @@
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use onopen::progress::Bar;
 use onopen::report::{self, HumanOptions, Report};
-use onopen::{ScanOptions, scan, scanner_ids};
+use onopen::{ScanOptions, scan_with_progress, scanner_ids};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -61,6 +62,10 @@ struct Cli {
     /// List the findings an ignore file silenced, and the line that did it
     #[arg(long)]
     show_suppressed: bool,
+
+    /// Do not draw the loading bar on stderr (it only appears on a terminal anyway)
+    #[arg(long)]
+    no_progress: bool,
 
     /// List the available scanners and exit
     #[arg(long)]
@@ -120,7 +125,15 @@ fn run(cli: &Cli) -> Result<Outcome> {
         max_depth: cli.depth,
         ignore_file: cli.ignore_file.clone(),
     };
-    let mut unit = scan(&root, &opts)?;
+    // Only for the human view, and only on a terminal: machine output and
+    // redirected stderr never see it.
+    let mut bar = Bar::for_stderr(
+        !(cli.json || cli.sarif || cli.no_progress),
+        report::terminal_width(),
+    );
+    let scanned = scan_with_progress(&root, &opts, &mut |event| bar.update(event));
+    bar.finish();
+    let mut unit = scanned?;
 
     let cleared = std::mem::take(&mut unit.cleared);
     let projects = std::mem::take(&mut unit.projects);
