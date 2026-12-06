@@ -6,6 +6,7 @@
 
 use super::{Ctx, Scanner, command_text};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Position, Seg};
 use serde_json::Value;
 use yaml_rust2::Yaml;
 
@@ -98,14 +99,17 @@ fn scan_bunfig(ctx: &Ctx, unit: &mut ScanUnit) {
     if values.is_empty() {
         unit.clear(rel);
     } else {
-        unit.push(Finding::new(
-            "bun/preload",
-            rel,
-            "preload",
-            values.join(", "),
-            Severity::Immediate,
-            "Bun loads these repository modules before running commands or tests.",
-        ));
+        unit.push(
+            Finding::new(
+                "bun/preload",
+                rel,
+                "preload",
+                values.join(", "),
+                Severity::Immediate,
+                "Bun loads these repository modules before running commands or tests.",
+            )
+            .at(locate::toml(&source, &[Seg::Key("preload")])),
+        );
     }
 }
 
@@ -115,7 +119,8 @@ fn scan_npmrc(ctx: &Ctx, unit: &mut ScanUnit) {
         return;
     };
     let before = unit.findings.len();
-    for line in source.lines().map(str::trim) {
+    for (index, raw) in source.lines().enumerate() {
+        let line = raw.trim();
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
@@ -124,24 +129,34 @@ fn scan_npmrc(ctx: &Ctx, unit: &mut ScanUnit) {
         if value.is_empty() {
             continue;
         }
+        let at = locate::text(raw, key).map(|p| Position {
+            line: u32::try_from(index + 1).unwrap_or(u32::MAX),
+            column: p.column,
+        });
         if key == "node-options" && (value.contains("--require") || value.contains("--import")) {
-            unit.push(Finding::new(
-                "npm/node-options",
-                rel,
-                key,
-                value,
-                Severity::Immediate,
-                "npm passes this Node startup option to lifecycle scripts.",
-            ));
+            unit.push(
+                Finding::new(
+                    "npm/node-options",
+                    rel,
+                    key,
+                    value,
+                    Severity::Immediate,
+                    "npm passes this Node startup option to lifecycle scripts.",
+                )
+                .at(at),
+            );
         } else if key == "script-shell" {
-            unit.push(Finding::new(
-                "npm/script-shell",
-                rel,
-                key,
-                value,
-                Severity::Note,
-                "npm uses this configured shell for lifecycle scripts.",
-            ));
+            unit.push(
+                Finding::new(
+                    "npm/script-shell",
+                    rel,
+                    key,
+                    value,
+                    Severity::Note,
+                    "npm uses this configured shell for lifecycle scripts.",
+                )
+                .at(at),
+            );
         }
     }
     if unit.findings.len() == before {
@@ -155,27 +170,36 @@ fn scan_gems_rb(ctx: &Ctx, unit: &mut ScanUnit) {
         return;
     };
     if let Some(preview) = meaningful_module(&source) {
-        unit.push(Finding::new(
-            "bundler/gemfile-executes-ruby",
-            rel,
-            "Bundler configuration",
-            preview,
-            Severity::Immediate,
-            "Bundler evaluates this Ruby configuration when it starts.",
-        ));
+        unit.push(
+            Finding::new(
+                "bundler/gemfile-executes-ruby",
+                rel,
+                "Bundler configuration",
+                preview,
+                Severity::Immediate,
+                "Bundler evaluates this Ruby configuration when it starts.",
+            )
+            .at(locate::line_where(&source, is_meaningful_module)),
+        );
     } else {
         unit.clear(rel);
     }
 }
 
 fn meaningful_module(source: &str) -> Option<&str> {
-    source.lines().map(str::trim).find(|line| {
-        !line.is_empty()
-            && !line.starts_with('#')
-            && !line.starts_with("//")
-            && !line.starts_with("/*")
-            && !line.starts_with('*')
-    })
+    source
+        .lines()
+        .map(str::trim)
+        .find(|line| is_meaningful_module(line))
+}
+
+fn is_meaningful_module(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty()
+        && !line.starts_with('#')
+        && !line.starts_with("//")
+        && !line.starts_with("/*")
+        && !line.starts_with('*')
 }
 
 fn scan_pnpmfile(ctx: &Ctx, unit: &mut ScanUnit) {
@@ -184,24 +208,28 @@ fn scan_pnpmfile(ctx: &Ctx, unit: &mut ScanUnit) {
             continue;
         };
         if let Some(preview) = meaningful_module(&source) {
-            unit.push(Finding::new(
-                "pnpm/pnpmfile-hook",
-                rel,
-                "pnpm hook module",
-                preview,
-                Severity::Immediate,
-                "Pnpm loads this repository module during dependency resolution and installation.",
-            ));
+            unit.push(
+                Finding::new(
+                    "pnpm/pnpmfile-hook",
+                    rel,
+                    "pnpm hook module",
+                    preview,
+                    Severity::Immediate,
+                    "Pnpm loads this repository module during dependency resolution and installation.",
+                )
+                .at(locate::line_where(&source, is_meaningful_module)),
+            );
         } else {
             unit.clear(rel);
         }
     }
 }
 
-fn yaml(ctx: &Ctx, unit: &mut ScanUnit, rel: &str) -> Option<Yaml> {
+/// The text and its first document, so findings can be located in the text.
+fn yaml(ctx: &Ctx, unit: &mut ScanUnit, rel: &str) -> Option<(String, Yaml)> {
     let source = ctx.read(rel, unit)?;
     match crate::safeparse::yaml(&source) {
-        Ok(mut docs) if !docs.is_empty() => Some(docs.remove(0)),
+        Ok(mut docs) if !docs.is_empty() => Some((source, docs.remove(0))),
         Ok(_) => {
             unit.clear(rel);
             None
@@ -219,7 +247,7 @@ fn yget<'a>(value: &'a Yaml, key: &str) -> Option<&'a Yaml> {
 
 fn scan_yarn(ctx: &Ctx, unit: &mut ScanUnit) {
     let rel = ".yarnrc.yml";
-    let Some(doc) = yaml(ctx, unit, rel) else {
+    let Some((source, doc)) = yaml(ctx, unit, rel) else {
         return;
     };
     let before = unit.findings.len();
@@ -227,19 +255,23 @@ fn scan_yarn(ctx: &Ctx, unit: &mut ScanUnit) {
         .and_then(Yaml::as_str)
         .filter(|s| !s.trim().is_empty())
     {
-        unit.push(Finding::new(
-            "yarn/yarn-path",
-            rel,
-            "yarnPath",
-            path,
-            Severity::Immediate,
-            "Yarn loads the project-supplied Yarn binary when it starts.",
-        ));
+        unit.push(
+            Finding::new(
+                "yarn/yarn-path",
+                rel,
+                "yarnPath",
+                path,
+                Severity::Immediate,
+                "Yarn loads the project-supplied Yarn binary when it starts.",
+            )
+            .at(locate::yaml(&source, &[Seg::Key("yarnPath")])),
+        );
     }
-    for plugin in yget(&doc, "plugins")
+    for (index, plugin) in yget(&doc, "plugins")
         .and_then(Yaml::as_vec)
         .into_iter()
         .flatten()
+        .enumerate()
     {
         let Some(path) = yget(plugin, "path").and_then(Yaml::as_str) else {
             continue;
@@ -250,14 +282,21 @@ fn scan_yarn(ctx: &Ctx, unit: &mut ScanUnit) {
         let spec = yget(plugin, "spec")
             .and_then(Yaml::as_str)
             .unwrap_or("local plugin");
-        unit.push(Finding::new(
-            "yarn/local-plugin",
-            rel,
-            format!("plugin: {spec}"),
-            path,
-            Severity::Immediate,
-            "Yarn loads this repository-local JavaScript plugin when it starts.",
-        ));
+        let at = locate::yaml(
+            &source,
+            &[Seg::Key("plugins"), Seg::Index(index), Seg::Key("path")],
+        );
+        unit.push(
+            Finding::new(
+                "yarn/local-plugin",
+                rel,
+                format!("plugin: {spec}"),
+                path,
+                Severity::Immediate,
+                "Yarn loads this repository-local JavaScript plugin when it starts.",
+            )
+            .at(at),
+        );
     }
     if unit.findings.len() == before {
         unit.clear(rel);
@@ -276,7 +315,7 @@ fn yaml_nonempty(value: &Yaml) -> bool {
 
 fn scan_pnpm_workspace(ctx: &Ctx, unit: &mut ScanUnit) {
     let rel = "pnpm-workspace.yaml";
-    let Some(doc) = yaml(ctx, unit, rel) else {
+    let Some((source, doc)) = yaml(ctx, unit, rel) else {
         return;
     };
     let before = unit.findings.len();
@@ -295,7 +334,7 @@ fn scan_pnpm_workspace(ctx: &Ctx, unit: &mut ScanUnit) {
             yaml_preview(value),
             Severity::Note,
             "This setting pre-approves dependency build scripts that pnpm can execute during install.",
-        ));
+        ).at(locate::yaml(&source, &[Seg::Key(key)])));
     }
     if unit.findings.len() == before {
         unit.clear(rel);
@@ -321,7 +360,7 @@ fn yaml_preview(value: &Yaml) -> String {
 
 fn scan_npm(ctx: &Ctx, unit: &mut ScanUnit) {
     let rel = "package.json";
-    let Some(doc) = ctx.json(rel, unit) else {
+    let Some((text, doc)) = ctx.json_text(rel, unit) else {
         return;
     };
     let before = unit.findings.len();
@@ -331,25 +370,32 @@ fn scan_npm(ctx: &Ctx, unit: &mut ScanUnit) {
             let Some(cmd) = command_text(body) else {
                 continue;
             };
+            let at = locate::json(&text, &[Seg::Key("scripts"), Seg::Key(name)]);
 
             if NPM_INSTALL_SCRIPTS.contains(&name.as_str()) {
-                unit.push(Finding::new(
-                    "npm/install-lifecycle-script",
-                    rel,
-                    name.clone(),
-                    cmd,
-                    Severity::Immediate,
-                    "Runs during `npm install`, before any of your own code does.",
-                ));
+                unit.push(
+                    Finding::new(
+                        "npm/install-lifecycle-script",
+                        rel,
+                        name.clone(),
+                        cmd,
+                        Severity::Immediate,
+                        "Runs during `npm install`, before any of your own code does.",
+                    )
+                    .at(at),
+                );
             } else if NPM_DEFERRED_SCRIPTS.contains(&name.as_str()) {
-                unit.push(Finding::new(
-                    "npm/other-lifecycle-script",
-                    rel,
-                    name.clone(),
-                    cmd,
-                    Severity::Deferred,
-                    "Runs on pack, publish or uninstall rather than on install.",
-                ));
+                unit.push(
+                    Finding::new(
+                        "npm/other-lifecycle-script",
+                        rel,
+                        name.clone(),
+                        cmd,
+                        Severity::Deferred,
+                        "Runs on pack, publish or uninstall rather than on install.",
+                    )
+                    .at(at),
+                );
             }
         }
     }
@@ -368,14 +414,17 @@ fn scan_npm(ctx: &Ctx, unit: &mut ScanUnit) {
                 || spec.starts_with("file:")
                 || spec.starts_with("github:");
             if direct {
-                unit.push(Finding::new(
-                    "npm/dependency-from-url",
-                    rel,
-                    format!("{field}: {name}"),
-                    spec,
-                    Severity::Note,
-                    "Fetched outside the registry, so no published version pins it.",
-                ));
+                unit.push(
+                    Finding::new(
+                        "npm/dependency-from-url",
+                        rel,
+                        format!("{field}: {name}"),
+                        spec,
+                        Severity::Note,
+                        "Fetched outside the registry, so no published version pins it.",
+                    )
+                    .at(locate::json(&text, &[Seg::Key(field), Seg::Key(name)])),
+                );
             }
         }
     }
@@ -387,7 +436,7 @@ fn scan_npm(ctx: &Ctx, unit: &mut ScanUnit) {
 
 fn scan_composer(ctx: &Ctx, unit: &mut ScanUnit) {
     let rel = "composer.json";
-    let Some(doc) = ctx.json(rel, unit) else {
+    let Some((text, doc)) = ctx.json_text(rel, unit) else {
         return;
     };
     let before = unit.findings.len();
@@ -400,14 +449,17 @@ fn scan_composer(ctx: &Ctx, unit: &mut ScanUnit) {
             let Some(cmd) = command_text(body) else {
                 continue;
             };
-            unit.push(Finding::new(
-                "composer/lifecycle-script",
-                rel,
-                name.clone(),
-                cmd,
-                Severity::Immediate,
-                "Runs during `composer install` or `composer update`.",
-            ));
+            unit.push(
+                Finding::new(
+                    "composer/lifecycle-script",
+                    rel,
+                    name.clone(),
+                    cmd,
+                    Severity::Immediate,
+                    "Runs during `composer install` or `composer update`.",
+                )
+                .at(locate::json(&text, &[Seg::Key("scripts"), Seg::Key(name)])),
+            );
         }
     }
 
@@ -429,15 +481,22 @@ fn scan_gemfile(ctx: &Ctx, unit: &mut ScanUnit) {
             continue;
         }
         for (marker, label) in RUBY_EXEC_MARKERS {
-            if code.contains(marker) {
-                unit.push(Finding::new(
-                    "bundler/gemfile-executes-ruby",
-                    rel,
-                    format!("line {} — {label}", line_no + 1),
-                    code.trim(),
-                    Severity::Immediate,
-                    "A Gemfile is evaluated as Ruby by every bundler command.",
-                ));
+            if let Some(p) = locate::text(code, marker) {
+                let at = Position {
+                    line: u32::try_from(line_no + 1).unwrap_or(u32::MAX),
+                    column: p.column,
+                };
+                unit.push(
+                    Finding::new(
+                        "bundler/gemfile-executes-ruby",
+                        rel,
+                        format!("line {} — {label}", line_no + 1),
+                        code.trim(),
+                        Severity::Immediate,
+                        "A Gemfile is evaluated as Ruby by every bundler command.",
+                    )
+                    .at(Some(at)),
+                );
                 break;
             }
         }

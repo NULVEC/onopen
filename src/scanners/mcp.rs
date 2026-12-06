@@ -6,6 +6,7 @@
 
 use super::{Ctx, Scanner, command_text};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Seg};
 use serde_json::Value;
 
 pub struct Mcp;
@@ -31,7 +32,7 @@ impl Scanner for Mcp {
         let mut unit = ScanUnit::default();
 
         for rel in MCP_FILES {
-            let Some(doc) = ctx.json(rel, &mut unit) else {
+            let Some((text, doc)) = ctx.json_text(rel, &mut unit) else {
                 continue;
             };
 
@@ -45,7 +46,11 @@ impl Scanner for Mcp {
                 had_servers_block = true;
 
                 for (name, cfg) in servers {
-                    report_server(name, cfg, rel, &mut unit);
+                    let at = |field: &str| {
+                        locate::json(&text, &[Seg::Key(key), Seg::Key(name), Seg::Key(field)])
+                            .or_else(|| locate::json(&text, &[Seg::Key(key), Seg::Key(name)]))
+                    };
+                    report_server(name, cfg, rel, &mut unit, at);
                 }
             }
 
@@ -60,18 +65,29 @@ impl Scanner for Mcp {
     }
 }
 
-fn report_server(name: &str, cfg: &Value, rel: &str, unit: &mut ScanUnit) {
+/// `at(field)` is where `field` of this server's entry is, or the entry
+/// itself when the field is not there.
+fn report_server(
+    name: &str,
+    cfg: &Value,
+    rel: &str,
+    unit: &mut ScanUnit,
+    at: impl Fn(&str) -> Option<locate::Position>,
+) {
     // Remote servers do not execute locally, but they do receive whatever the
     // agent sends them.
     if let Some(url) = cfg.get("url").and_then(Value::as_str) {
-        unit.push(Finding::new(
-            "mcp/remote-server",
-            rel,
-            format!("mcp server: {name}"),
-            url,
-            Severity::Note,
-            "Remote MCP server receives tool traffic from the agent session.",
-        ));
+        unit.push(
+            Finding::new(
+                "mcp/remote-server",
+                rel,
+                format!("mcp server: {name}"),
+                url,
+                Severity::Note,
+                "Remote MCP server receives tool traffic from the agent session.",
+            )
+            .at(at("url")),
+        );
         return;
     }
 
@@ -102,12 +118,15 @@ fn report_server(name: &str, cfg: &Value, rel: &str, unit: &mut ScanUnit) {
         )
     };
 
-    unit.push(Finding::new(
-        rule,
-        rel,
-        format!("mcp server: {name}"),
-        full,
-        Severity::Immediate,
-        note,
-    ));
+    unit.push(
+        Finding::new(
+            rule,
+            rel,
+            format!("mcp server: {name}"),
+            full,
+            Severity::Immediate,
+            note,
+        )
+        .at(at("command")),
+    );
 }
