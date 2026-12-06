@@ -14,6 +14,7 @@
 //! ```
 
 pub mod discover;
+pub mod explain;
 pub mod finding;
 pub mod gitindex;
 pub mod jsonc;
