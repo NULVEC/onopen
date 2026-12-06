@@ -115,9 +115,15 @@ impl Ctx {
     /// as unreadable, never passed over in silence: whatever opens this
     /// repository next may have a more forgiving parser than ours.
     pub fn json(&self, rel: &str, unit: &mut ScanUnit) -> Option<Value> {
+        self.json_text(rel, unit).map(|(_, value)| value)
+    }
+
+    /// [`Ctx::json`], keeping the text as well, so findings can be located in
+    /// it with [`crate::locate::json`].
+    pub fn json_text(&self, rel: &str, unit: &mut ScanUnit) -> Option<(String, Value)> {
         let text = self.read(rel, unit)?;
         match jsonc::parse(&text) {
-            Ok(value) => Some(value),
+            Ok(value) => Some((text, value)),
             Err(e) => {
                 unit.mark_unreadable(rel, format!("not parseable as JSON: {e}"));
                 None

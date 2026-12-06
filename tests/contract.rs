@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const REPORT_SCHEMA: &str = include_str!("../docs/schema/report-v1.json");
 
@@ -24,8 +25,13 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// A fresh directory for one call. Several tests build `everything()` at the
+/// same time, and a shared directory let one wipe another's files mid-run.
 fn repo(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("onopen-contract-{name}"));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("onopen-contract-{name}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
