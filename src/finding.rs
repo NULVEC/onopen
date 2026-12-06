@@ -1,5 +1,6 @@
 //! The result vocabulary: what a scanner reports and how loudly.
 
+use crate::locate::Position;
 use serde::Serialize;
 use std::fmt;
 
@@ -58,6 +59,13 @@ pub struct Finding {
     pub severity: Severity,
     /// One line on why this is an execution path.
     pub note: &'static str,
+    /// Line of `file` the finding is on, from 1. Absent when the finding has
+    /// no line, such as git configuration read from inside `.git/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// Column on that line, from 1, counted in characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
 }
 
 impl Finding {
@@ -79,7 +87,25 @@ impl Finding {
             command: truncate(&command.into(), 120),
             severity,
             note,
+            line: None,
+            column: None,
         }
+    }
+
+    /// Attach where in the file the finding is. `None` leaves it without one,
+    /// which is honest when the scanner could not tell.
+    pub fn at(mut self, position: Option<Position>) -> Self {
+        self.line = position.map(|p| p.line);
+        self.column = position.map(|p| p.column);
+        self
+    }
+
+    /// The position, when the finding has one.
+    pub fn position(&self) -> Option<Position> {
+        Some(Position {
+            line: self.line?,
+            column: self.column.unwrap_or(1),
+        })
     }
 }
 
@@ -190,4 +216,37 @@ pub fn truncate(s: &str, max: usize) -> String {
     }
     let head: String = flat.chars().take(max.saturating_sub(1)).collect();
     format!("{head}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_and_column_are_added_fields_that_appear_only_when_known() {
+        let plain = Finding::new("a/b", "x.json", "t", "c", Severity::Note, "n");
+        let value = serde_json::to_value(&plain).unwrap();
+        assert!(
+            value.get("line").is_none(),
+            "no line: the 1.0 shape exactly"
+        );
+        assert!(value.get("column").is_none());
+        assert_eq!(plain.position(), None);
+
+        let located = plain.at(Some(Position {
+            line: 12,
+            column: 3,
+        }));
+        let value = serde_json::to_value(&located).unwrap();
+        assert_eq!(value["line"], 12);
+        assert_eq!(value["column"], 3);
+        assert_eq!(
+            located.position(),
+            Some(Position {
+                line: 12,
+                column: 3
+            })
+        );
+        assert_eq!(located.at(None).line, None);
+    }
 }

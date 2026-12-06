@@ -17,6 +17,7 @@ pub mod discover;
 pub mod finding;
 pub mod gitindex;
 pub mod jsonc;
+pub mod locate;
 pub mod report;
 pub mod safeparse;
 pub mod sarif;

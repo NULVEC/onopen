@@ -83,6 +83,16 @@
         "note": {
           "description": "One line on why this is an execution path. Wording may change.",
           "type": "string"
+        },
+        "line": {
+          "description": "Added in 1.1.0. Line of `file` the finding is on, from 1. Absent when the finding has no line.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "description": "Added in 1.1.0. Column on that line, from 1, in characters. Present only with `line`.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
