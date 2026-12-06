@@ -123,6 +123,7 @@ fn run(cli: &Cli) -> Result<Outcome> {
     let mut unit = scan(&root, &opts)?;
 
     let cleared = std::mem::take(&mut unit.cleared);
+    let projects = std::mem::take(&mut unit.projects);
     let report = Report::build(display_path(&cli.path, &root), unit);
 
     if cli.sarif {
@@ -135,6 +136,9 @@ fn run(cli: &Cli) -> Result<Outcome> {
             quiet: cli.quiet,
             cleared,
             show_suppressed: cli.show_suppressed,
+            projects,
+            link_root: report::links_allowed().then(|| root.clone()),
+            width: report::terminal_width(),
         };
         print!("{}", report::render_human(&report, &opts));
     }

@@ -130,6 +130,11 @@ pub fn scan(root: &Path, opts: &ScanOptions) -> Result<ScanUnit> {
             .ok()
             .and_then(|p| normalize_display_path(&p.to_string_lossy()))
             .unwrap_or_default();
+        unit.projects.push(if prefix.is_empty() {
+            ".".to_string()
+        } else {
+            prefix.clone()
+        });
 
         for scanner in &selected {
             let mut found = scanner.scan(&ctx);

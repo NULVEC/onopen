@@ -161,6 +161,9 @@ pub struct ScanUnit {
     /// Lines of the ignore file that silenced nothing. Reported because a dead
     /// ignore line reads as protection that is not there.
     pub stale_ignore_lines: Vec<usize>,
+    /// Sub-projects the scan looked in, relative to the scan root and
+    /// `/`-separated; `.` for the root itself. Filled in by `scan` only.
+    pub projects: Vec<String>,
 }
 
 impl ScanUnit {

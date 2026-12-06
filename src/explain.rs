@@ -25,6 +25,110 @@ pub fn section_of(rule: &str) -> &'static str {
 /// Every section id, in the order they are presented.
 pub const SECTIONS: [&str; 5] = ["editor", "agents", "packages", "git", "environment"];
 
+/// A section id in words, for the terminal.
+pub fn section_label(section: &str) -> &'static str {
+    match section {
+        "editor" => "Editor",
+        "agents" => "AI agents",
+        "packages" => "Packages",
+        "git" => "Git",
+        "environment" => "Environment",
+        _ => "Other",
+    }
+}
+
+/// When a rule's command runs, from the point of view of the person who has
+/// just downloaded the repository: `open`, `install`, `commit` or `use`.
+///
+/// This is what the terminal view groups by, because "when does it happen to
+/// me" matters more to a reader than which tool does it. It is a property of
+/// the rule; how close it is to running on its own is still `severity`.
+pub fn moment_of(rule: &str) -> &'static str {
+    match rule {
+        "vscode/task-run-on-folder-open"
+        | "vscode/workspace-task-run-on-folder-open"
+        | "vscode/setting-runs-binary"
+        | "jetbrains/startup-task"
+        | "vim/project-rc"
+        | "emacs/directory-local-eval"
+        | "agent/command-hook"
+        | "agent/broad-permission-allow"
+        | "agent/cursor-command-hook"
+        | "agent/cursor-environment-command"
+        | "mcp/server-spawns-process"
+        | "mcp/server-fetches-and-runs"
+        | "mcp/remote-server"
+        | "devcontainer/host-initialize-command"
+        | "devcontainer/container-lifecycle-command"
+        | "devcontainer/feature"
+        | "direnv/environment-script"
+        | "mise/automatic-hook" => "open",
+        "npm/install-lifecycle-script"
+        | "npm/dependency-from-url"
+        | "pnpm/pnpmfile-hook"
+        | "pnpm/dependency-build-approval"
+        | "yarn/yarn-path"
+        | "yarn/local-plugin"
+        | "composer/lifecycle-script"
+        | "bundler/gemfile-executes-ruby"
+        | "cargo/build-script"
+        | "cargo/compiler-wrapper"
+        | "python/setup-script"
+        | "python/local-build-backend" => "install",
+        r if r.starts_with("git/") => "commit",
+        _ => "use",
+    }
+}
+
+/// Every moment id with its heading, in the order the terminal shows them.
+pub const MOMENTS: [(&str, &str); 4] = [
+    ("open", "When you open the folder"),
+    ("install", "When you install or build"),
+    ("commit", "Later, if you commit"),
+    ("use", "Later, when you use it"),
+];
+
+/// The program that would do the running, in words: `VS Code`, `npm`.
+///
+/// Agent hooks and permissions live in files shared by several agents, so for
+/// those the file decides.
+pub fn tool_of(rule: &str, file: &str) -> &'static str {
+    let prefix = rule.split('/').next().unwrap_or_default();
+    match prefix {
+        "vscode" => "VS Code",
+        "jetbrains" => "JetBrains IDE",
+        "zed" => "Zed",
+        "vim" => "Vim",
+        "emacs" => "Emacs",
+        "mcp" => "MCP server",
+        "agent" => match rule {
+            "agent/cursor-command-hook" | "agent/cursor-environment-command" => "Cursor",
+            "agent/aider-command" => "Aider",
+            "agent/continue-command" => "Continue",
+            "agent/windsurf-command" => "Windsurf",
+            _ if file.contains(".claude/") => "Claude Code",
+            _ if file.contains(".gemini/") => "Gemini CLI",
+            _ if file.contains(".cursor/") => "Cursor",
+            _ => "AI agent",
+        },
+        "npm" => "npm",
+        "pnpm" => "pnpm",
+        "yarn" => "Yarn",
+        "bun" => "Bun",
+        "composer" => "Composer",
+        "bundler" => "Bundler",
+        "cargo" => "Cargo",
+        "python" => "Python",
+        "git" if rule == "git/pre-commit-local-entry" => "pre-commit",
+        "git" => "git hook",
+        "devcontainer" => "Dev Container",
+        "direnv" => "direnv",
+        "mise" => "mise",
+        "nix" => "Nix",
+        _ => "",
+    }
+}
+
 /// One fixed sentence per rule on what it means for you, in plain words.
 ///
 /// `note` says why something is an execution path; this says what happens to
@@ -440,6 +544,29 @@ mod tests {
             assert!(plain.ends_with('.'), "{rule}: {plain}");
             assert!(plain.chars().count() <= 100, "{rule} is too long: {plain}");
         }
+    }
+
+    #[test]
+    fn every_rule_has_a_moment_and_a_tool() {
+        for rule in RULES {
+            let moment = moment_of(rule);
+            assert!(
+                MOMENTS.iter().any(|(id, _)| *id == moment),
+                "{rule} has moment {moment:?}"
+            );
+            assert!(!tool_of(rule, "x").is_empty(), "{rule} has no tool");
+            assert_ne!(section_label(section_of(rule)), "Other", "{rule}");
+        }
+        assert_eq!(moment_of("git/active-hook"), "commit");
+        assert_eq!(moment_of("vscode/pre-launch-task"), "use");
+        assert_eq!(
+            tool_of("agent/command-hook", ".claude/settings.json"),
+            "Claude Code"
+        );
+        assert_eq!(
+            tool_of("agent/command-hook", "a/.gemini/settings.json"),
+            "Gemini CLI"
+        );
     }
 
     #[test]
