@@ -26,13 +26,18 @@ exclude = [
 
 [dependencies]
 anyhow = "1.0.104"
+chacha20 = "0.9.1"
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 clap = { version = "4.6.6", features = ["derive"] }
+getrandom = "0.4.3"
 globset = "0.4.19"
+hkdf = "0.12.4"
 # 0.4.30 uses let-chains stabilized after our Rust 1.85 MSRV.
 ignore = "=0.4.23"
 roxmltree = "0.21.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+sha2 = "0.10.9"
 toml = "1.1.4"
 walkdir = "2.5.0"
 yaml-rust2 = "0.12.0"
@@ -54,3 +59,6 @@ strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

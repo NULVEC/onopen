@@ -19,11 +19,15 @@ pub mod finding;
 pub mod gitindex;
 pub mod jsonc;
 pub mod locate;
+pub mod machine_key;
+pub mod mask;
+pub mod onopen_file;
 pub mod progress;
 pub mod report;
 pub mod safeparse;
 pub mod sarif;
 pub mod scanners;
+pub mod seal;
 pub mod suppress;
 pub mod visible;
 
