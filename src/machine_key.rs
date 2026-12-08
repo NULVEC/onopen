@@ -95,6 +95,15 @@ pub fn store(path: &Path, master: &MasterSecret) -> Result<()> {
     write_new(path, text.as_bytes()).with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// Write a copy of the machine secret to `path`, unprotected, so the reports
+/// it sealed survive a reinstall. The copy is a key file in the `plain` form
+/// [`load_from`] reads: put it back at [`key_path`] (or point `ONOPEN_HOME` at
+/// a folder holding it as `key`) to restore it. Refuses to replace a file.
+pub fn export_to(path: &Path, master: &MasterSecret) -> Result<()> {
+    let text = format!("{STAMP} plain\n{}\n", master.digits());
+    write_new(path, text.as_bytes()).with_context(|| format!("cannot write {}", path.display()))
+}
+
 #[cfg(unix)]
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;

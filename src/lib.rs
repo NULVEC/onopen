@@ -21,6 +21,7 @@ pub mod jsonc;
 pub mod locate;
 pub mod machine_key;
 pub mod mask;
+pub mod menu;
 pub mod onopen_file;
 pub mod progress;
 pub mod report;

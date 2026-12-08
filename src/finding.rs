@@ -26,6 +26,16 @@ impl Severity {
         }
     }
 
+    /// The severity named by its JSON spelling: `immediate`, `deferred`, `note`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "immediate" => Some(Severity::Immediate),
+            "deferred" => Some(Severity::Deferred),
+            "note" => Some(Severity::Note),
+            _ => None,
+        }
+    }
+
     pub fn ansi(self) -> &'static str {
         match self {
             Severity::Immediate => "\x1b[31m", // red

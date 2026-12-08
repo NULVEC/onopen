@@ -174,28 +174,7 @@ pub fn render_human(report: &Report, opts: &HumanOptions) -> String {
     out.push_str(&verdict(report, &c));
     out.push('\n');
 
-    // Grouped by when it would run, which is what matters to the person
-    // about to open the folder. Notes run nothing on their own, so they go
-    // last whatever their rule.
-    let mut groups: Vec<(&str, Vec<&Finding>)> = MOMENTS
-        .iter()
-        .map(|(id, title)| {
-            let list = report
-                .findings
-                .iter()
-                .filter(|f| f.severity != Severity::Note && explain::moment_of(f.rule) == *id)
-                .collect();
-            (*title, list)
-        })
-        .collect();
-    groups.push((
-        "Good to know",
-        report
-            .findings
-            .iter()
-            .filter(|f| f.severity == Severity::Note)
-            .collect(),
-    ));
+    let groups = display_groups(report);
 
     let mut n = 0;
     for (title, list) in groups.iter().filter(|(_, l)| !l.is_empty()) {
@@ -205,9 +184,9 @@ pub fn render_human(report: &Report, opts: &HumanOptions) -> String {
             title.to_uppercase(),
             c(RESET)
         ));
-        for f in list {
+        for &i in list {
             n += 1;
-            out.push_str(&finding_block(n, f, opts, width, &c));
+            out.push_str(&finding_block(n, &report.findings[i], opts, width, &c));
         }
         out.push('\n');
     }
@@ -262,6 +241,42 @@ pub fn render_human(report: &Report, opts: &HumanOptions) -> String {
         out.push_str(&suppressed_list(report, &c));
     }
     out
+}
+
+/// Findings as the terminal lists them, grouped by when they would run, as
+/// indices into `report.findings`. Grouped by when it would run, which is what
+/// matters to the person about to open the folder. Notes run nothing on their
+/// own, so they go last whatever their rule.
+fn display_groups(report: &Report) -> Vec<(&'static str, Vec<usize>)> {
+    let pick = |keep: &dyn Fn(&Finding) -> bool| -> Vec<usize> {
+        report
+            .findings
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| keep(f))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let mut groups: Vec<(&'static str, Vec<usize>)> = MOMENTS
+        .iter()
+        .map(|(id, title)| {
+            (
+                *title,
+                pick(&|f| f.severity != Severity::Note && explain::moment_of(f.rule) == *id),
+            )
+        })
+        .collect();
+    groups.push(("Good to know", pick(&|f| f.severity == Severity::Note)));
+    groups
+}
+
+/// Index into `report.findings` of every finding, in the order the terminal
+/// numbers them: entry `n - 1` is finding number `n` on screen.
+pub fn numbered(report: &Report) -> Vec<usize> {
+    display_groups(report)
+        .into_iter()
+        .flat_map(|(_, list)| list)
+        .collect()
 }
 
 /// The answer first, in one line.
@@ -319,6 +334,142 @@ fn verdict(report: &Report, c: &impl Fn(&'static str) -> &'static str) -> String
     )
 }
 
+/// The first line of a finding: what the command visibly does when a known
+/// pattern says more than "Connects to …", the rule's plain sentence
+/// otherwise. The flag says whether the command's own words were used.
+fn what_it_does(plain: &str, note: &str, command_does: &[String]) -> (String, bool) {
+    let does = command_does.join(" ");
+    let telling = command_does.iter().any(|d| !d.starts_with("Connects to "));
+    let base = if !plain.is_empty() { plain } else { note };
+    let what = if telling {
+        does
+    } else if does.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} {does}")
+    };
+    (what, telling)
+}
+
+/// One finding in full, for `onopen why N`: what it does, where, the raw
+/// command and trigger, why it is an execution path, the lines around it
+/// (already masked) and how to stop it.
+pub fn render_why(
+    n: usize,
+    f: &crate::onopen_file::DocFinding,
+    link_root: Option<&Path>,
+    width: usize,
+) -> String {
+    let color = use_color();
+    let c = |code: &'static str| -> &'static str { if color { code } else { "" } };
+    let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+    let text_w = width - INDENT;
+    let pad = " ".repeat(INDENT);
+    let severity = Severity::parse(&f.severity).unwrap_or(Severity::Note);
+
+    let mut out = String::from("\n");
+    let (what, telling) = what_it_does(&f.plain, &f.note, &f.command_does);
+    for (i, line) in wrap(&visible(&what), text_w).iter().enumerate() {
+        if i == 0 {
+            out.push_str(&format!(
+                "  {}{}{n:>3}{}  {}{line}{}\n",
+                c(severity.ansi()),
+                severity.marker(),
+                c(RESET),
+                c(BOLD),
+                c(RESET)
+            ));
+        } else {
+            out.push_str(&format!("{pad}{}{line}{}\n", c(BOLD), c(RESET)));
+        }
+    }
+    let location = match f.line {
+        Some(line) => format!("{}:{line}", visible(&f.file)),
+        None => visible(&f.file).into_owned(),
+    };
+    let location = match link_root {
+        Some(root) => hyperlink(&file_url(root, &f.file), &location),
+        None => location,
+    };
+    let tool = if f.tool.is_empty() {
+        String::new()
+    } else {
+        format!("{} · ", visible(&f.tool))
+    };
+    out.push_str(&format!("{pad}{}{tool}{}{location}\n\n", c(DIM), c(RESET)));
+
+    if telling && !f.plain.is_empty() {
+        for line in wrap(&visible(&f.plain), text_w) {
+            out.push_str(&format!("{pad}{line}\n"));
+        }
+    }
+    let when = MOMENTS
+        .iter()
+        .find(|(id, _)| *id == f.moment)
+        .map(|(_, title)| *title);
+    if let Some(when) = when.filter(|_| severity != Severity::Note) {
+        out.push_str(&format!("{pad}{}when:{} {when}\n", c(DIM), c(RESET)));
+    }
+    out.push_str(&format!(
+        "{pad}{}runs on:{} {}\n",
+        c(DIM),
+        c(RESET),
+        visible(&f.trigger)
+    ));
+    out.push_str(&format!(
+        "{pad}{}${} {}\n",
+        c(DIM),
+        c(RESET),
+        visible(&f.command)
+    ));
+    for line in wrap(&format!("why: {}", visible(&f.note)), text_w) {
+        out.push_str(&format!("{pad}{}{line}{}\n", c(DIM), c(RESET)));
+    }
+
+    if !f.excerpt.is_empty() {
+        out.push('\n');
+        let digits = f
+            .excerpt
+            .iter()
+            .map(|l| l.line.to_string().len())
+            .max()
+            .unwrap_or(1);
+        for l in &f.excerpt {
+            let here = Some(l.line) == f.line;
+            let text = visible(&l.text);
+            let (mark, tone) = if here {
+                ("›", severity.ansi())
+            } else {
+                (" ", DIM)
+            };
+            out.push_str(&format!(
+                "{:6}{}{mark} {:>digits$} │{} {text}\n",
+                "",
+                c(tone),
+                l.line,
+                c(RESET)
+            ));
+        }
+    }
+
+    out.push('\n');
+    let at = match f.line {
+        Some(line) => format!("line {line} of {}", visible(&f.file)),
+        None => visible(&f.file).into_owned(),
+    };
+    for line in wrap(
+        &format!(
+            "To stop it: remove or change {at}. If you trust it, silence it with this line in .onopenignore: {} {}",
+            visible(&f.rule),
+            crate::suppress::glob_for(&f.file).unwrap_or_else(|| "<path>".into())
+        ),
+        width - 2,
+    ) {
+        out.push_str(&format!("  {}{line}{}\n", c(DIM), c(RESET)));
+    }
+    out
+}
+
 /// One finding: what it does in plain words, then where it is. The detailed
 /// view adds the raw command, its trigger and why it is an execution path.
 fn finding_block(
@@ -336,19 +487,7 @@ fn finding_block(
     // the heading above already half says. A bare "Connects to …" says too
     // little on its own, so it follows the rule's sentence instead of
     // replacing it. With neither, fall back to why it is an execution path.
-    let does = f.command_does.join(" ");
-    let telling = f
-        .command_does
-        .iter()
-        .any(|d| !d.starts_with("Connects to "));
-    let base = if !f.plain.is_empty() { f.plain } else { f.note };
-    let what = if telling {
-        does.clone()
-    } else if does.is_empty() {
-        base.to_string()
-    } else {
-        format!("{base} {does}")
-    };
+    let (what, telling) = what_it_does(f.plain, f.note, &f.command_does);
     for (i, line) in wrap(&what, text_w).iter().enumerate() {
         if i == 0 {
             out.push_str(&format!(
@@ -656,7 +795,7 @@ fn suppressed_list(report: &Report, c: &impl Fn(&'static str) -> &'static str) -
 }
 
 /// Colour when we are talking to a terminal and NO_COLOR is unset.
-fn use_color() -> bool {
+pub fn use_color() -> bool {
     if std::env::var_os("NO_COLOR").is_some() {
         return false;
     }
