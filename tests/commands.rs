@@ -257,10 +257,15 @@ fn rules_and_web_only_print() {
 fn a_folder_named_like_a_command_is_reached_with_dot_slash() {
     let dir = scratch("shadow");
     let home = dir.join("home");
-    fs::create_dir_all(dir.join("rules")).unwrap();
-    let verb = onopen(&dir, &home, &["rules"]);
-    assert_eq!(verb.status.code(), Some(0));
-    assert!(text(&verb.stderr).contains("onopen ./rules"));
+    // Without a terminal, a lone name that was a scan in 1.0 must not pass.
+    for name in ["rules", "web", "help"] {
+        assert_eq!(onopen(&dir, &home, &[name]).status.code(), Some(0));
+        fs::create_dir_all(dir.join(name)).unwrap();
+        let verb = onopen(&dir, &home, &[name]);
+        assert_eq!(verb.status.code(), Some(2), "{name}");
+        assert!(verb.stdout.is_empty(), "{name}");
+        assert!(text(&verb.stderr).contains(&format!("onopen ./{name}")));
+    }
     let folder = onopen(&dir, &home, &["./rules", "--json"]);
     assert_eq!(folder.status.code(), Some(0));
     let doc: serde_json::Value = serde_json::from_slice(&folder.stdout).unwrap();

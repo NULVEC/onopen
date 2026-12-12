@@ -9,8 +9,9 @@ Every 1.0 flag, JSON field, SARIF mapping and exit code is unchanged.
 
 **Check this if you script onopen:** `why`, `save`, `show`, `key`, `rules`, `web`
 and `help` are now commands. A script that scans a folder with exactly one of
-those names must write `onopen ./web` instead of `onopen web`; otherwise the
-command runs and the folder is not scanned. The GitHub Action already does the
+those names must write `onopen ./web` instead of `onopen web`. Without a
+terminal, `onopen web` next to a folder called `web` exits `2` and says so, so a
+CI job fails instead of passing unscanned. The GitHub Action already does the
 equivalent.
 
 ### The report starts with the answer

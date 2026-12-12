@@ -48,8 +48,9 @@ The commands added in 1.1 use the same three codes:
 
 `why`, `save`, `show`, `key`, `rules`, `web` and `help` are commands when they
 are the first argument. In 1.0, which had no commands, `onopen web` scanned a
-folder called `web`; since 1.1 it runs the command, and says so on stderr if that
-folder exists. **A script that scans a folder with one of those names must write
+folder called `web`; since 1.1 it is the command. If that folder exists, a
+terminal gets a note on stderr, and a script with no terminal gets exit `2` and
+no scan, so it cannot pass by accident. **A script that scans a folder with one of those names must write
 `onopen ./web`**, which works in every version. This is the one case where a 1.0
 command line means something else in 1.1. After an option
 (`onopen --json web`) or after `--`, the word is still a path.

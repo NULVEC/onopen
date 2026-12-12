@@ -268,7 +268,9 @@ fn main() -> ExitCode {
     }
 
     if let Some(command) = &cli.command {
-        warn_if_folder_shadowed(command);
+        if folder_shadowed(command) {
+            return ExitCode::from(2);
+        }
     }
 
     let outcome = match &cli.command {
@@ -334,7 +336,11 @@ fn run_help(all: bool, path: &[String]) -> Result<u8> {
 
 /// `onopen save` with a folder named `save` here means the command, as in git.
 /// Say how to reach the folder instead.
-fn warn_if_folder_shadowed(command: &Command) {
+///
+/// True when the run must stop. A lone `onopen web` was a scan in 1.0, so in a
+/// script with nobody watching, exiting 0 here would pass a folder that was
+/// never scanned.
+fn folder_shadowed(command: &Command) -> bool {
     let verb = match command {
         Command::Why { .. } => "why",
         Command::Save { .. } => "save",
@@ -344,11 +350,20 @@ fn warn_if_folder_shadowed(command: &Command) {
         Command::Web => "web",
         Command::Help { .. } => "help",
     };
-    if Path::new(verb).is_dir() {
-        eprintln!(
-            "onopen: running the `{verb}` command. To scan the folder named {verb}, use `onopen ./{verb}`."
-        );
+    if !Path::new(verb).is_dir() {
+        return false;
     }
+    let alone = std::env::args_os().count() == 2;
+    if alone && !can_ask() {
+        eprintln!(
+            "onopen: `{verb}` is a command, and there is also a folder named {verb} here. Nothing was scanned. To scan the folder, use `onopen ./{verb}`."
+        );
+        return true;
+    }
+    eprintln!(
+        "onopen: running the `{verb}` command. To scan the folder named {verb}, use `onopen ./{verb}`."
+    );
+    false
 }
 
 /// The exit code a report stands for: 2 when part of it could not be read, 1
