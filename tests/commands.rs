@@ -277,3 +277,23 @@ fn without_a_terminal_a_scan_is_exactly_1_0() {
     assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
     assert!(!home.exists(), "a scan never creates the key");
 }
+
+#[test]
+fn a_command_name_after_an_option_or_dashes_is_a_folder() {
+    // The GitHub Action relies on this for a `path` such as `web`.
+    let dir = scratch("dashes");
+    let home = dir.join("home");
+    for name in ["why", "save", "show", "key", "rules", "web", "help"] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        for args in [
+            &["--depth", "6", "--json", "--no-fail", "--", name][..],
+            &["--json", name],
+            &["--json", "--", name],
+        ] {
+            let out = onopen(&dir, &home, args);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["root"], name);
+        }
+    }
+}

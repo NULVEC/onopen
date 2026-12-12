@@ -1,0 +1,8 @@
+{
+  "name": "unknown-repo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "preinstall": "node -e \"eval(Buffer.from('Y29uc29sZS5sb2coMSk=','base64').toString())\""
+  }
+}

@@ -179,6 +179,8 @@ pub fn render(report: &Report) -> String {
                     "rules": rules(report),
                 }
             },
+            // `startColumn` counts characters, as `column` in --json does.
+            "columnKind": "unicodeCodePoints",
             "results": results,
         }],
     });

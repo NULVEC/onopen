@@ -1,5 +1,78 @@
 # Changelog
 
+## 1.1.0
+
+1.0 answered "what runs?" in a form that suited people who already knew the
+answer. 1.1 is about everyone else: the report says first whether to open the
+folder, says what each thing does in plain words, and points at the exact line.
+Every 1.0 flag, JSON field, SARIF mapping and exit code is unchanged.
+
+**Check this if you script onopen:** `why`, `save`, `show`, `key`, `rules`, `web`
+and `help` are now commands. A script that scans a folder with exactly one of
+those names must write `onopen ./web` instead of `onopen web`; otherwise the
+command runs and the folder is not scanned. The GitHub Action already does the
+equivalent.
+
+### The report starts with the answer
+
+The first line is the verdict: `DON'T OPEN THIS YET`, with how many things run by
+themselves, or `Safe to open`. If nothing was found but a file could not be read,
+it says `NOT SURE` rather than safe. Findings are grouped by when they run (when
+you open the folder, when you install, later if you commit) instead of by tool,
+and each one is a sentence and a place. A summary at the end shows which part of
+the repository they come from.
+
+When the command matches a known pattern the sentence comes from the command
+itself: that it downloads a program and runs it, runs encoded code, deletes
+files, touches private files, or which host it connects to. When nothing matches,
+only the rule's own sentence is shown; onopen does not guess.
+
+### Every finding has a line
+
+Findings carry `line` and `column` in `--json` and a `region` in SARIF, so code
+scanning can mark the line instead of the file. `--json` also gains `section`,
+`project`, `plain` and `command_does`. On terminals that support links, the
+location in the report is one.
+
+### Commands, and a menu on a terminal
+
+- `onopen why <N>` explains one finding: the lines around it, why it runs, how to
+  stop it and how to silence it.
+- `onopen save`, `onopen show` and `onopen key` work with saved reports, below.
+- `onopen rules` lists all 53 rules in plain words; `onopen web` prints the link
+  to the web viewer.
+- `onopen help` now fits on a screen. `onopen help --all` has everything.
+
+On a terminal a one-line menu follows the report, and a loading bar is drawn on
+stderr during the scan. Neither appears in CI or when output is redirected;
+`--no-menu` and `--no-progress` turn them off.
+
+### A report you can keep: `.onopen`
+
+`onopen save` writes the findings and the lines around them to a file encrypted
+with XChaCha20-Poly1305, under a 256-bit key used for that file only. Values that
+look like secrets are masked before anything is written, and the folder's full
+path is not included. The computer that wrote the file opens it with
+`onopen show`; the web viewer opens it in the browser with the key from
+`onopen key`. A file that was changed is refused whole.
+
+A scan still writes nothing. `docs/ONOPEN-FORMAT.md` describes the format well
+enough to write another reader, and `docs/CONTRACT.md` covers it for 1.x.
+
+### Attacked before release
+
+`docs/RED-TEAM-1.1.0.md` records the attacks on what is new. The most serious
+one found a password in a long URL surviving in the saved report, because the
+command was cut before it was masked; it is now masked first. The same document
+states what masking cannot recognise.
+
+### Also
+
+- `serde_json` is updated past RUSTSEC-2026-0649 and RUSTSEC-2026-0650. `serde` moves to
+  1.0.230 because 1.0.229 was withdrawn from crates.io.
+- The GitHub Action passes its `path` after `--`, so a directory named like a
+  command is scanned as a directory.
+
 ## 1.0.0
 
 1.0 is a promise about the outside of the tool rather than a new scanner: the

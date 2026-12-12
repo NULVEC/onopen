@@ -1,7 +1,8 @@
 //! Command-line front end for the `onopen` library.
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::builder::Resettable;
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use onopen::finding::{Finding, Severity, Unreadable};
 use onopen::locate::Position;
 use onopen::menu::{self, Choice, Mode};
@@ -15,6 +16,22 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// What `-h`, `--help` and `onopen help` print: the five things most people
+/// need. `onopen help --all` prints everything clap knows.
+const SHORT_HELP: &str = "\
+See what runs when you open a repository. It only reads; it never runs what it finds.
+
+  onopen [PATH]            Scan a folder (this one if you give none)
+  onopen why <N> [PATH]    Explain finding N: where it is, what it does, how to stop it
+  onopen save [PATH]       Scan and save the report as an encrypted .onopen file
+  onopen show <FILE>       Open a .onopen file saved on this computer
+  onopen web               Print the link to the web viewer and how to use it
+
+Exit code: 0 nothing runs by itself, 1 something does, 2 the scan is incomplete or failed.
+
+More: `onopen help <COMMAND>` for one command, `onopen help --all` for every command and option.
+";
+
 #[derive(Parser, Debug)]
 #[command(
     name = "onopen",
@@ -25,6 +42,8 @@ every path that would execute a command — a VS Code task set to run on folder 
 an agent hook, an MCP server, an install script, a git hook.\n\n\
 It only reads and parses. It never executes what it finds.",
     args_conflicts_with_subcommands = true,
+    override_help = SHORT_HELP,
+    disable_help_subcommand = true,
     after_help = "Run `onopen` in a folder, or `onopen <PATH>`. On a terminal a short menu \
 follows the report; scripts and CI never see it."
 )]
@@ -203,6 +222,20 @@ What happens: the link is printed (Ctrl + click opens it). onopen does not open 
 the browser and never connects to the network."
     )]
     Web,
+
+    /// Print the short help, the help of one command, or everything with --all
+    #[command(long_about = "Print the short help, the help of one command, or \
+every command and option with --all.\n\n\
+What happens: nothing is read or written; the help is printed.")]
+    Help {
+        /// Every command and option
+        #[arg(long, conflicts_with = "command")]
+        all: bool,
+
+        /// The command to explain, such as `save` or `key export`
+        #[arg(value_name = "COMMAND")]
+        command: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -269,6 +302,7 @@ fn main() -> ExitCode {
             print!("{}", web_text(None));
             Ok(0)
         }
+        Some(Command::Help { all, command }) => run_help(*all, command),
     };
 
     match outcome {
@@ -282,6 +316,22 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_help(all: bool, path: &[String]) -> Result<u8> {
+    let mut root = Cli::command();
+    if all {
+        root = root.override_help(Resettable::Reset);
+    }
+    root.build();
+    let mut command = &mut root;
+    for name in path {
+        command = command
+            .find_subcommand_mut(name)
+            .ok_or_else(|| anyhow!("there is no `{name}` command; `onopen help` lists them"))?;
+    }
+    command.print_long_help()?;
+    Ok(0)
+}
+
 /// `onopen save` with a folder named `save` here means the command, as in git.
 /// Say how to reach the folder instead.
 fn warn_if_folder_shadowed(command: &Command) {
@@ -292,6 +342,7 @@ fn warn_if_folder_shadowed(command: &Command) {
         Command::Key { .. } => "key",
         Command::Rules => "rules",
         Command::Web => "web",
+        Command::Help { .. } => "help",
     };
     if Path::new(verb).is_dir() {
         eprintln!(

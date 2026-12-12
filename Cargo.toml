@@ -1,6 +1,6 @@
 [package]
 name = "onopen"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "See what runs when you open a repository. Finds config files that execute commands on folder open, install, or agent start."
@@ -35,7 +35,7 @@ hkdf = "0.12.4"
 # 0.4.30 uses let-chains stabilized after our Rust 1.85 MSRV.
 ignore = "=0.4.23"
 roxmltree = "0.21.1"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.10.9"
 toml = "1.1.4"
