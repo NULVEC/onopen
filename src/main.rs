@@ -11,7 +11,7 @@ use onopen::report::{self, HumanOptions, Report, Summary};
 use onopen::seal::{self, MasterSecret, OpenError};
 use onopen::visible::visible;
 use onopen::{ScanOptions, machine_key, scan_with_progress, scanner_ids, suppress};
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -535,15 +535,30 @@ fn run_key_export(file: &Path, yes: bool) -> Result<u8> {
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 fn read_report_file(file: &Path) -> Result<String> {
-    let meta =
-        std::fs::metadata(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let cannot = || format!("cannot read {}", file.display());
+    let meta = std::fs::symlink_metadata(file).with_context(cannot)?;
+    // `show` seals the file again in place. Through a link that would swap the
+    // link for a file and leave the report itself on the key already given out.
+    if meta.file_type().is_symlink() {
+        bail!(
+            "{} is a link; give the path of the report itself",
+            file.display()
+        );
+    }
     if !meta.is_file() {
         bail!("{} is not a file", file.display());
     }
     if meta.len() > MAX_REPORT_BYTES {
         bail!("{} is too large to be an onopen report", file.display());
     }
-    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    // Bounded in the read as well: the file can grow after it was measured.
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(MAX_REPORT_BYTES + 1).read_to_end(&mut bytes))
+        .with_context(cannot)?;
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        bail!("{} is too large to be an onopen report", file.display());
+    }
     String::from_utf8(bytes).map_err(|_| anyhow!("{} is not an onopen report", file.display()))
 }
 
@@ -705,10 +720,7 @@ fn report_of(doc: &Document) -> Report {
         unreadable: doc
             .unreadable
             .iter()
-            .map(|u| Unreadable {
-                file: u.file.clone(),
-                reason: u.reason.clone(),
-            })
+            .map(|u| Unreadable::new(u.file.clone(), u.reason.clone()))
             .collect(),
         stale_ignore_lines: Vec::new(),
         summary: Summary {

@@ -137,7 +137,8 @@ document, described by `docs/schema/onopen-report-v1.json`:
 - `trigger`, `command` and every excerpt line have secret-looking values replaced by `••••••`:
   values of keys named like secrets (`token`, `password`, `apiKey`, `Authorization`, `auth`,
   `key`…), every value inside `env`-like blocks (JSON, YAML, TOML), passwords in URLs, known
-  token shapes (`ghp_`, `sk-`, `xoxb-`, `AKIA`…) and long high-entropy strings.
+  token shapes (`ghp_`, `sk-`, `xoxb-`, `AKIA`…), private keys, `-u name:password` and long
+  high-entropy strings. Masking comes before any cut. `unreadable[].reason` is masked the same way.
 - Everything in the document comes from the scanned repository and is hostile by definition:
   render it as text, never as HTML, and make control and bidi characters visible.
 - A reader refuses a `format` other than 1. New fields may be added without changing it.

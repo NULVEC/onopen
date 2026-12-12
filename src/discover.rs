@@ -208,10 +208,7 @@ pub fn scan_units(root: &Path, max_depth: usize) -> Vec<PathBuf> {
 
 fn index_unreadable(index: &Index) -> Option<Unreadable> {
     match index {
-        Index::Unreadable(reason) => Some(Unreadable {
-            file: ".git/index".into(),
-            reason: reason.clone(),
-        }),
+        Index::Unreadable(reason) => Some(Unreadable::new(".git/index", reason.clone())),
         _ => None,
     }
 }

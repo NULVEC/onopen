@@ -185,7 +185,7 @@ impl Document {
                 .iter()
                 .map(|u| DocUnreadable {
                     file: u.file.clone(),
-                    reason: mask::mask_line(&u.reason),
+                    reason: u.reason_masked.clone(),
                 })
                 .collect(),
             summary: DocSummary {
@@ -274,8 +274,8 @@ fn doc_finding(f: &Finding, lines: Option<&[String]>) -> DocFinding {
         file: f.file.clone(),
         line: f.line,
         column: f.column,
-        trigger: mask::mask_line(&f.trigger),
-        command: mask::mask_line(&f.command),
+        trigger: f.trigger_masked.clone(),
+        command: f.command_masked.clone(),
         plain: f.plain.to_string(),
         command_does: f.command_does.clone(),
         note: f.note.to_string(),
@@ -384,6 +384,38 @@ mod tests {
         assert_eq!(e.iter().map(|l| l.line).collect::<Vec<_>>(), [2, 3, 4]);
         assert!(excerpt(&lines, 5).is_empty());
         assert!(excerpt(&lines, 0).is_empty());
+    }
+
+    /// The report cuts commands and reasons short; a cut made before masking
+    /// could drop the `@` or the key that gives a secret away.
+    #[test]
+    fn what_the_report_cuts_short_was_masked_whole() {
+        use crate::finding::{Finding, ScanUnit, Severity};
+        let pad = "a ".repeat(45);
+        let command = format!("{pad}https://bob:{}@host.example/x", "hunter2".repeat(9));
+        let label = format!("{pad} x {}", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2fG4".repeat(2));
+        let mut unit = ScanUnit::default();
+        unit.push(Finding::new(
+            "a/b",
+            "x.json",
+            label,
+            command,
+            Severity::Note,
+            "n",
+        ));
+        unit.mark_unreadable(
+            "x.toml",
+            format!("bad value\n2 | password = \"{}hunter2\n", "z".repeat(600)),
+        );
+        let report = Report::build(".".into(), unit);
+        let doc = Document::build(&report, Path::new("."), &[], now_rfc3339());
+        let plain = doc.to_plaintext();
+        assert!(!plain.contains("hunter2"), "{plain}");
+        assert!(!plain.contains("aB3dE5"), "{plain}");
+        assert!(doc.findings[0].command.contains(mask::MASK));
+        // The report itself is as it was in 1.0.
+        assert!(report.findings[0].command.contains("hunter2"));
+        assert!(report.findings[0].command.chars().count() <= 120);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use crate::explain;
 use crate::locate::Position;
+use crate::mask;
 use serde::Serialize;
 use std::fmt;
 
@@ -90,6 +91,13 @@ pub struct Finding {
     /// pattern matched: nothing is guessed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command_does: Vec<String>,
+    /// `trigger` and `command` for a `.onopen` file: secrets masked in the
+    /// whole text before it was cut, so a cut cannot take away the `@` or the
+    /// key name that gives a secret away. Not part of the JSON report.
+    #[serde(skip)]
+    pub(crate) trigger_masked: String,
+    #[serde(skip)]
+    pub(crate) command_masked: String,
 }
 
 impl Finding {
@@ -102,6 +110,7 @@ impl Finding {
         note: &'static str,
     ) -> Self {
         let command = command.into();
+        let trigger = trigger.into();
         Self {
             rule,
             file: file.into(),
@@ -112,7 +121,9 @@ impl Finding {
             // Both are written by the repository author. A task label is as
             // free to be seven megabytes long as a command is, and the report
             // has no more room for one than for the other.
-            trigger: truncate(&trigger.into(), 120),
+            trigger_masked: masked_then_cut(&trigger),
+            command_masked: masked_then_cut(&command),
+            trigger: truncate(&trigger, 120),
             command: truncate(&command, 120),
             severity,
             note,
@@ -138,6 +149,10 @@ impl Finding {
     }
 }
 
+fn masked_then_cut(text: &str) -> String {
+    truncate(&mask::mask_line(&truncate(text, usize::MAX)), 120)
+}
+
 /// A config file that exists but could not be turned into a document.
 ///
 /// It is neither a finding nor clean, and the distinction is the whole point.
@@ -152,6 +167,22 @@ pub struct Unreadable {
     pub file: String,
     /// Why it could not be read, in terms someone can act on.
     pub reason: String,
+    /// `reason` with secrets masked before it was cut, for a `.onopen` file.
+    #[serde(skip)]
+    pub(crate) reason_masked: String,
+}
+
+impl Unreadable {
+    /// The reason can quote the line a parser failed on, at any length.
+    pub fn new(file: impl Into<String>, reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        let lines: Vec<&str> = reason.split('\n').collect();
+        Self {
+            file: file.into(),
+            reason_masked: bounded_reason(mask::mask_lines(&lines).join("\n")),
+            reason: bounded_reason(reason),
+        }
+    }
 }
 
 /// What one scanner saw: the files it actually read, and what it found in them.
@@ -186,10 +217,7 @@ impl ScanUnit {
     }
 
     pub fn mark_unreadable(&mut self, file: impl Into<String>, reason: impl Into<String>) {
-        self.unreadable.push(Unreadable {
-            file: file.into(),
-            reason: bounded_reason(reason.into()),
-        });
+        self.unreadable.push(Unreadable::new(file, reason));
     }
 
     pub fn merge(&mut self, other: ScanUnit) {

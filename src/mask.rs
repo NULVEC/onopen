@@ -23,6 +23,11 @@
 //!   entropy per character or more). Pure hexadecimal is left alone: it is
 //!   almost always a hash or a commit, which a reviewer needs to see.
 //!
+//! - **Values on the next line**: `"--token",` in a list of arguments, a JSON
+//!   key alone on its line, a YAML `password: |` block, and private keys in
+//!   PEM form from `BEGIN` to `END`.
+//! - **`-u user:password`** as curl takes it.
+//!
 //! References to a secret kept elsewhere (`$TOKEN`, `${{ secrets.X }}`,
 //! `%TOKEN%`) are not secrets and stay readable.
 
@@ -96,9 +101,37 @@ pub fn mask_line(line: &str) -> String {
 /// hides the values on the lines that follow it.
 pub fn mask_lines<S: AsRef<str>>(lines: &[S]) -> Vec<String> {
     let mut block = Block::None;
+    let mut carry = Carry::None;
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
-        let line = line.as_ref();
+        let raw = line.as_ref();
+        let blank = raw.trim().is_empty();
+        let mut rewritten = None;
+        match carry {
+            Carry::Pem if raw.contains(PEM_END) => {
+                out.push(finish(&pairs(raw, false)));
+                carry = Carry::None;
+                continue;
+            }
+            Carry::Pem => {
+                out.push(MASK.to_string());
+                continue;
+            }
+            Carry::Literal(_) | Carry::Value if blank => {
+                out.push(raw.to_string());
+                continue;
+            }
+            Carry::Literal(indent) if leading_spaces(raw) > indent => {
+                let spaces: String = raw.chars().take(leading_spaces(raw)).collect();
+                out.push(format!("{spaces}{MASK}"));
+                continue;
+            }
+            Carry::Value => rewritten = mask_carried_value(raw),
+            _ => {}
+        }
+        let in_env = matches!(block, Block::Yaml(indent) if leading_spaces(raw) > indent);
+        carry = carries(raw, in_env);
+        let line = rewritten.as_deref().unwrap_or(raw);
         let masked = match block {
             Block::Json(depth) => {
                 let depth = depth + brace_balance(line);
@@ -139,6 +172,92 @@ enum Block {
     Yaml(usize),
     /// Inside a TOML table, until the next header.
     Toml,
+}
+
+/// What a line says about the lines after it, beyond environment blocks.
+#[derive(Clone, Copy)]
+enum Carry {
+    None,
+    /// The next line with text on it starts with a secret value.
+    Value,
+    /// Every deeper line is the text of a YAML `key: |` whose value is secret.
+    Literal(usize),
+    /// Inside a private key, until its `END` line.
+    Pem,
+}
+
+const PEM_BEGIN: &str = "PRIVATE KEY-----";
+const PEM_END: &str = "-----END";
+
+fn carries(line: &str, in_env: bool) -> Carry {
+    if let Some(at) = line.find(PEM_BEGIN) {
+        if line[..at].contains("BEGIN") && !line[at..].contains(PEM_END) {
+            return Carry::Pem;
+        }
+    }
+    let quote = |c: char| c == '"' || c == '\'';
+    let mut text = line.trim();
+    while let Some(rest) = text.strip_prefix("- ") {
+        text = rest.trim_start();
+    }
+
+    // `password: |`, also with `>` and the indicators `-`, `+` and a digit.
+    if let Some((key, value)) = text.rsplit_once(':') {
+        let key = key.trim().trim_matches(quote);
+        let mut marks = value.trim().chars();
+        if matches!(marks.next(), Some('|' | '>'))
+            && marks.all(|c| c == '-' || c == '+' || c.is_ascii_digit())
+            && (in_env || is_env_name(key) || is_secret_key(key))
+        {
+            return Carry::Literal(leading_spaces(line));
+        }
+        // `"password":` with its value on the next line.
+        if value.is_empty() && text[..text.len() - 1].trim_end().ends_with(quote) {
+            return match key.rsplit(quote).next() {
+                Some(key) if is_secret_key(key) => Carry::Value,
+                _ => Carry::None,
+            };
+        }
+    }
+
+    // `"--token",` or `- --token` or `--token \`, alone or last on its line.
+    let last = text
+        .trim_end_matches(|c: char| c == ',' || c == '\\' || c.is_whitespace())
+        .trim_end_matches(quote);
+    let word = last
+        .rsplit(|c: char| quote(c) || c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    if word.starts_with('-') && word.chars().all(is_ident) && is_secret_key(word) {
+        return Carry::Value;
+    }
+    Carry::None
+}
+
+/// Hide the value a line starts with, which the line before announced. `None`
+/// when there is none: another flag, a bracket, a comment or a reference.
+fn mask_carried_value(line: &str) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut v = leading_spaces(line);
+    while chars.get(v) == Some(&'-') && chars.get(v + 1) == Some(&' ') {
+        v += 2;
+    }
+    let first = *chars.get(v)?;
+    if matches!(first, '[' | ']' | '{' | '}' | ',' | '#' | '/') {
+        return None;
+    }
+    let (start, mut end) = value_span(&chars, v)?;
+    if start == v {
+        // Not quoted: the value is the rest of the line.
+        end = chars.len();
+    }
+    let value: String = chars[start..end].iter().collect();
+    if value.is_empty() || value.starts_with('-') || is_reference(value.trim()) {
+        return None;
+    }
+    let head: String = chars[..start].iter().collect();
+    let tail: String = chars[end..].iter().collect();
+    Some(format!("{head}{MASK}{tail}"))
 }
 
 /// Mask a line that is not inside a block, and say whether it opens one.
@@ -280,10 +399,7 @@ fn ident_end(chars: &[char], start: usize) -> usize {
 /// After a key ending at `end`: an optional closing quote, spaces and `:` or
 /// `=`, but not `://`, `==` or `=>`. Returns the separator's index.
 fn separator(chars: &[char], end: usize) -> Option<usize> {
-    let mut k = end;
-    if k < chars.len() && (chars[k] == '"' || chars[k] == '\'') {
-        k += 1;
-    }
+    let mut k = after_quote(chars, end);
     while k < chars.len() && (chars[k] == ' ' || chars[k] == '\t') {
         k += 1;
     }
@@ -298,9 +414,36 @@ fn separator(chars: &[char], end: usize) -> Option<usize> {
     }
 }
 
+/// Past a quote at `k`, escaped (`\"`) or not; `k` itself when there is none.
+fn after_quote(chars: &[char], k: usize) -> usize {
+    let mut q = k;
+    while chars.get(q) == Some(&'\\') {
+        q += 1;
+    }
+    match chars.get(q) {
+        Some('"' | '\'') => q + 1,
+        _ => k,
+    }
+}
+
 /// Where a value starting at `v` ends, and where its text starts and ends.
 fn value_span(chars: &[char], v: usize) -> Option<(usize, usize)> {
     let c = *chars.get(v)?;
+    if c == '\\' {
+        // `\"value\"`, quoted inside a string that is quoted itself.
+        let start = after_quote(chars, v);
+        if start > v {
+            let quote = chars[start - 1];
+            let mut e = start;
+            while e < chars.len() && chars[e] != quote {
+                e += 1;
+            }
+            while e > start && chars[e - 1] == '\\' {
+                e -= 1;
+            }
+            return Some((start, e));
+        }
+    }
     if c == '"' || c == '\'' {
         let mut e = v + 1;
         while e < chars.len() && chars[e] != c {
@@ -315,6 +458,13 @@ fn value_span(chars: &[char], v: usize) -> Option<(usize, usize)> {
         return None;
     }
     let mut e = v;
+    if c == '$' && chars.get(v + 1) == Some(&'{') {
+        // `${NAME}` is one value: its closing brace does not end it.
+        let close = chars[v..]
+            .iter()
+            .position(|c| *c == '}' || c.is_whitespace());
+        e += close.map_or(0, |at| if chars[v + at] == '}' { at + 1 } else { at });
+    }
     while e < chars.len() && !ends_bare_value(chars[e]) {
         e += 1;
     }
@@ -326,7 +476,42 @@ fn ends_bare_value(c: char) -> bool {
 }
 
 fn is_reference(value: &str) -> bool {
-    value.starts_with('$') || value.starts_with('%') || value.starts_with("{{") || value == MASK
+    let name = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':'))
+    };
+    if value == MASK || value.starts_with("{{") || value.starts_with("${{") {
+        return true;
+    }
+    if let Some(rest) = value.strip_prefix('%') {
+        return rest.strip_suffix('%').is_some_and(name);
+    }
+    let Some(rest) = value.strip_prefix('$') else {
+        return false;
+    };
+    // `${NAME:-default}` carries a value of its own, so it is not let by.
+    rest.starts_with('(')
+        || name(rest)
+        || rest
+            .strip_prefix('{')
+            .and_then(|r| r.strip_suffix('}'))
+            .is_some_and(name)
+}
+
+/// [`value_span`], unless the value opens a command substitution or a
+/// template: those are references, and finding where each one ends would read
+/// a line of `token=$(token=$(…` to its end once per key.
+fn secret_span(chars: &[char], v: usize) -> Option<(usize, usize)> {
+    let opens = |text: &str| {
+        text.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(v + k) == Some(&c))
+    };
+    if opens("$(") || opens("{{") || opens("${{") {
+        return None;
+    }
+    value_span(chars, v)
 }
 
 /// Hide the value of every secret-named pair on the line, or of every pair
@@ -359,20 +544,22 @@ fn pairs(line: &str, all: bool) -> String {
                 while v < n && (chars[v] == ' ' || chars[v] == '\t') {
                     v += 1;
                 }
-                if let Some((vs, ve)) = value_span(&chars, v) {
+                if let Some((vs, ve)) = secret_span(&chars, v) {
                     if let Some(masked_to) = mask_value(&chars, vs, ve, &mut out, i) {
                         i = masked_to;
                         continue;
                     }
                 }
-            } else if flag && end < n && chars[end] == ' ' {
-                // `--token value`
-                let mut v = end;
-                while v < n && chars[v] == ' ' {
+            } else if flag && end < n {
+                // `--token value`, or `"--token", "value"` in a list.
+                let mut v = after_quote(&chars, end);
+                let listed = v > end;
+                while v < n && (chars[v] == ' ' || (listed && chars[v] == ',')) {
                     v += 1;
                 }
-                if v < n && chars[v] != '-' {
-                    if let Some((vs, ve)) = value_span(&chars, v) {
+                let first = chars.get(after_quote(&chars, v));
+                if v > end && first.is_some_and(|c| *c != '-') {
+                    if let Some((vs, ve)) = secret_span(&chars, v) {
                         if let Some(masked_to) = mask_value(&chars, vs, ve, &mut out, i) {
                             i = masked_to;
                             continue;
@@ -439,7 +626,78 @@ fn mask_value(
 
 /// The passes that need no knowledge of keys: URL passwords and token shapes.
 fn finish(line: &str) -> String {
-    tokens(&url_credentials(line))
+    tokens(&url_credentials(&user_option(&private_key(line))))
+}
+
+/// A private key written on one line, or the part of it that is on this one.
+fn private_key(line: &str) -> String {
+    let Some(at) = line.find(PEM_BEGIN) else {
+        return line.to_string();
+    };
+    let (head, body) = line.split_at(at + PEM_BEGIN.len());
+    if !head.contains("BEGIN") {
+        return line.to_string();
+    }
+    let end = body.find(PEM_END).unwrap_or(body.len());
+    if body[..end].trim().is_empty() {
+        return line.to_string();
+    }
+    format!("{head}{MASK}{}", &body[end..])
+}
+
+/// `-u name:password` and `--user name:password`, the way curl takes them.
+/// `-u 1000:1000` is a user and group id and stays.
+fn user_option(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let free = i == 0 || chars[i - 1].is_whitespace() || matches!(chars[i - 1], '"' | '\'');
+        let option = ["--user", "-u"].into_iter().find(|o| {
+            free && chars[i] == '-'
+                && o.chars()
+                    .enumerate()
+                    .all(|(k, c)| chars.get(i + k) == Some(&c))
+                && chars.get(i + o.len()).is_some_and(|c| !is_ident(*c))
+        });
+        let Some(option) = option else {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        };
+        let mut v = i + option.len();
+        while v < chars.len()
+            && (chars[v].is_whitespace() || matches!(chars[v], '"' | '\'' | '\\' | ',' | '='))
+        {
+            v += 1;
+        }
+        let quote = Some(chars[v - 1]).filter(|c| matches!(c, '"' | '\''));
+        let mut end = v;
+        while end < chars.len()
+            && match quote {
+                Some(q) => chars[end] != q,
+                None => !ends_bare_value(chars[end]),
+            }
+        {
+            end += 1;
+        }
+        out.extend(&chars[i..v]);
+        i = end;
+        let value: String = chars[v..end].iter().collect();
+        match value.split_once(':') {
+            Some((name, password))
+                if !password.is_empty()
+                    && !is_reference(password)
+                    && !password.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                out.push_str(name);
+                out.push(':');
+                out.push_str(MASK);
+            }
+            _ => out.push_str(&value),
+        }
+    }
+    out
 }
 
 fn url_credentials(line: &str) -> String {
@@ -720,6 +978,109 @@ mod tests {
         let out = mask_lines(&toml);
         assert_eq!(out[1], format!("REGION = \"{MASK}\""));
         assert_eq!(out[3], toml[3]);
+    }
+
+    /// Red team 1.1: shapes a repository uses that the first version let by.
+    #[test]
+    fn secrets_in_awkward_shapes_are_hidden() {
+        // A password may start with the characters of a reference.
+        for line in [
+            r#""password": "$hunter2!pw""#,
+            "password: %hunter2pw",
+            "DB_PASSWORD=${DB_PASSWORD:-hunter2}",
+            // JSON or shell quoting inside a string.
+            r#""run": "echo {\"password\": \"hunter2\", \"x\": 1}""#,
+            r#""run": "PASSWORD=\"hunter2 pw\" ./go""#,
+            // A flag and its value as separate arguments.
+            r#""args": ["--token", "hunter2"],"#,
+            "args = ['--api-key', 'hunter2']",
+            // curl and friends.
+            "curl -u bob:hunter2 https://x.example",
+            "curl --user 'bob:hunter2' https://x.example",
+            "-----BEGIN PRIVATE KEY-----hunter2/ab+cd-----END PRIVATE KEY-----",
+        ] {
+            let masked = mask_line(line);
+            assert!(!masked.contains("hunter2"), "{line} -> {masked}");
+            assert!(masked.contains(MASK), "{line} -> {masked}");
+        }
+        for line in [
+            "docker run -u 1000:1000 image",
+            r#""args": ["--token", "$TOKEN"],"#,
+            "token: ${env:TOKEN}",
+            "token = ${TOKEN}",
+            "TOKEN=%TOKEN%",
+            "token: $(cat /run/secret)",
+            r#""args": ["--token", "--verbose"],"#,
+        ] {
+            assert_eq!(mask_line(line), line, "{line}");
+        }
+    }
+
+    #[test]
+    fn secrets_on_the_line_after_their_key_are_hidden() {
+        let cases: [&[&str]; 6] = [
+            &[r#"  "args": ["#, r#"    "--api-key","#, r#"    "hunter2","#],
+            &["args:", "  - --token", "  - hunter2"],
+            &[r#"  "password":"#, r#"    "hunter2","#],
+            &["password: |", "  hunter2", "  and hunter2 again"],
+            &["env:", "  CERT: |", "    hunter2 line", "  B: hunter2"],
+            &[
+                "-----BEGIN OPENSSH PRIVATE KEY-----",
+                "hunter2/abc",
+                "hunter2==",
+                "-----END OPENSSH PRIVATE KEY-----",
+            ],
+        ];
+        for lines in cases {
+            let out = mask_lines(lines).join("\n");
+            assert!(!out.contains("hunter2"), "{lines:?} -> {out}");
+        }
+        // What follows is readable again.
+        let lines = [
+            "password: |",
+            "  hunter2",
+            "",
+            "run: x",
+            "args:",
+            "  - --token",
+            "  - --v",
+        ];
+        let out = mask_lines(&lines);
+        assert_eq!(&out[2..], &lines[2..]);
+        let pem = [
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "ab",
+            "-----END RSA PRIVATE KEY-----",
+            "run: x",
+        ];
+        assert_eq!(mask_lines(&pem)[3], "run: x");
+    }
+
+    /// Every command of a scan goes through here, so a line must cost what it
+    /// is long: `token=$(` repeated was read to its end once per key.
+    #[test]
+    fn a_long_hostile_line_takes_linear_time() {
+        let started = std::time::Instant::now();
+        for piece in [
+            "token=$(",
+            "token=${{",
+            "token=\"$(",
+            "token=$a:",
+            "token=bearer ",
+            "--token,",
+            "--token ",
+            "-u ",
+            "-u a:",
+            "://a:b",
+            "\\\"token\\\":",
+            "env:{",
+            "BEGIN PRIVATE KEY-----",
+        ] {
+            mask_line(&piece.repeat(200_000 / piece.len()));
+            mask_lines(&[piece.repeat(200_000 / piece.len())]);
+        }
+        let took = started.elapsed();
+        assert!(took.as_secs() < 30, "{took:?}");
     }
 
     #[test]
