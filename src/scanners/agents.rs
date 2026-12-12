@@ -7,6 +7,7 @@
 
 use super::{Ctx, Scanner, command_text};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Position, Seg};
 use serde_json::Value;
 
 pub struct Agents;
@@ -29,18 +30,18 @@ impl Scanner for Agents {
         let mut unit = ScanUnit::default();
 
         for rel in HOOK_FILES {
-            let Some(doc) = ctx.json(rel, &mut unit) else {
+            let Some((text, doc)) = ctx.json_text(rel, &mut unit) else {
                 continue;
             };
             let before = unit.findings.len();
 
             if *rel == ".cursor/hooks.json" {
-                scan_cursor_hooks(&doc, rel, &mut unit);
+                scan_cursor_hooks(&doc, &text, rel, &mut unit);
             } else {
-                scan_hooks(&doc, rel, &mut unit);
+                scan_hooks(&doc, &text, rel, &mut unit);
             }
-            scan_cursor_env(&doc, rel, &mut unit);
-            scan_permissions(&doc, rel, &mut unit);
+            scan_cursor_env(&doc, &text, rel, &mut unit);
+            scan_permissions(&doc, &text, rel, &mut unit);
 
             if unit.findings.len() == before {
                 unit.clear(*rel);
@@ -75,7 +76,7 @@ fn scan_command_config(ctx: &Ctx, unit: &mut ScanUnit, rel: &str, rule: &'static
         return;
     };
     let before = unit.findings.len();
-    for line in source.lines() {
+    for (index, line) in source.lines().enumerate() {
         let Some((key, value)) = line.split_once(':').or_else(|| line.split_once('=')) else {
             continue;
         };
@@ -84,6 +85,10 @@ fn scan_command_config(ctx: &Ctx, unit: &mut ScanUnit, rel: &str, rule: &'static
         if matches!(key, "testCommand" | "lintCommand" | "test-cmd" | "lint-cmd")
             && !value.is_empty()
         {
+            let at = locate::text(line, key).map(|p| Position {
+                line: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                column: p.column,
+            });
             unit.push(Finding::new(
                 rule,
                 rel,
@@ -91,7 +96,7 @@ fn scan_command_config(ctx: &Ctx, unit: &mut ScanUnit, rel: &str, rule: &'static
                 value,
                 Severity::Deferred,
                 "This checked-in agent command runs repository tooling when the configured action is invoked.",
-            ));
+            ).at(at));
         }
     }
     if unit.findings.len() == before {
@@ -102,23 +107,35 @@ fn scan_command_config(ctx: &Ctx, unit: &mut ScanUnit, rel: &str, rule: &'static
 /// Cursor's checked-in hook schema makes `command` executable without a
 /// redundant `type: command`. Stay within `hooks.<event>[]` so an unrelated
 /// object named `command` elsewhere in the document cannot trip the rule.
-fn scan_cursor_hooks(doc: &Value, rel: &str, unit: &mut ScanUnit) {
+fn scan_cursor_hooks(doc: &Value, text: &str, rel: &str, unit: &mut ScanUnit) {
     let Some(events) = doc.get("hooks").and_then(Value::as_object) else {
         return;
     };
     for (event, hooks) in events {
-        for hook in hooks.as_array().into_iter().flatten() {
+        for (index, hook) in hooks.as_array().into_iter().flatten().enumerate() {
             let Some(command) = hook.get("command").and_then(command_text) else {
                 continue;
             };
-            unit.push(Finding::new(
-                "agent/cursor-command-hook",
-                rel,
-                format!("hook {event}"),
-                command,
-                Severity::Immediate,
-                "Cursor runs this checked-in lifecycle hook as a command.",
-            ));
+            let at = locate::json(
+                text,
+                &[
+                    Seg::Key("hooks"),
+                    Seg::Key(event),
+                    Seg::Index(index),
+                    Seg::Key("command"),
+                ],
+            );
+            unit.push(
+                Finding::new(
+                    "agent/cursor-command-hook",
+                    rel,
+                    format!("hook {event}"),
+                    command,
+                    Severity::Immediate,
+                    "Cursor runs this checked-in lifecycle hook as a command.",
+                )
+                .at(at),
+            );
         }
     }
 }
@@ -128,22 +145,34 @@ fn scan_cursor_hooks(doc: &Value, rel: &str, unit: &mut ScanUnit) {
 /// Walked generically rather than against a fixed schema: the shape of the hooks
 /// block has changed more than once, and a scanner that only understands last
 /// year's layout silently reports clean.
-fn scan_hooks(doc: &Value, rel: &str, unit: &mut ScanUnit) {
+fn scan_hooks(doc: &Value, text: &str, rel: &str, unit: &mut ScanUnit) {
     let Some(hooks) = doc.get("hooks") else {
         return;
     };
 
+    let mut path = vec![Seg::Key("hooks")];
     match hooks {
         Value::Object(events) => {
             for (event, body) in events {
-                collect_commands(body, event, rel, unit);
+                path.push(Seg::Key(event));
+                collect_commands(body, event, rel, text, &mut path, unit);
+                path.pop();
             }
         }
-        other => collect_commands(other, "hooks", rel, unit),
+        other => collect_commands(other, "hooks", rel, text, &mut path, unit),
     }
 }
 
-fn collect_commands(v: &Value, event: &str, rel: &str, unit: &mut ScanUnit) {
+/// `path` is where `v` sits in the document, kept up to date on the way down
+/// so a hook found deep in the tree can be located in `text`.
+fn collect_commands<'a>(
+    v: &'a Value,
+    event: &str,
+    rel: &str,
+    text: &str,
+    path: &mut Vec<Seg<'a>>,
+    unit: &mut ScanUnit,
+) {
     match v {
         Value::Object(map) => {
             let is_command_hook = map
@@ -161,24 +190,34 @@ fn collect_commands(v: &Value, event: &str, rel: &str, unit: &mut ScanUnit) {
                         Some(m) => format!("hook {event} [{m}]"),
                         None => format!("hook {event}"),
                     };
-                    unit.push(Finding::new(
-                        "agent/command-hook",
-                        rel,
-                        trigger,
-                        cmd,
-                        Severity::Immediate,
-                        "Agent hooks run as shell commands without a per-run prompt.",
-                    ));
+                    path.push(Seg::Key("command"));
+                    let at = locate::json(text, path);
+                    path.pop();
+                    unit.push(
+                        Finding::new(
+                            "agent/command-hook",
+                            rel,
+                            trigger,
+                            cmd,
+                            Severity::Immediate,
+                            "Agent hooks run as shell commands without a per-run prompt.",
+                        )
+                        .at(at),
+                    );
                 }
             }
 
-            for (_, child) in map {
-                collect_commands(child, event, rel, unit);
+            for (key, child) in map {
+                path.push(Seg::Key(key));
+                collect_commands(child, event, rel, text, path, unit);
+                path.pop();
             }
         }
         Value::Array(items) => {
-            for item in items {
-                collect_commands(item, event, rel, unit);
+            for (index, item) in items.iter().enumerate() {
+                path.push(Seg::Index(index));
+                collect_commands(item, event, rel, text, path, unit);
+                path.pop();
             }
         }
         _ => {}
@@ -186,27 +225,30 @@ fn collect_commands(v: &Value, event: &str, rel: &str, unit: &mut ScanUnit) {
 }
 
 /// Cursor background agents run `install` and `start` when the environment boots.
-fn scan_cursor_env(doc: &Value, rel: &str, unit: &mut ScanUnit) {
+fn scan_cursor_env(doc: &Value, text: &str, rel: &str, unit: &mut ScanUnit) {
     if !rel.starts_with(".cursor/") {
         return;
     }
     for key in ["install", "start", "build"] {
         if let Some(cmd) = doc.get(key).and_then(command_text) {
-            unit.push(Finding::new(
-                "agent/cursor-environment-command",
-                rel,
-                format!("{key} command"),
-                cmd,
-                Severity::Immediate,
-                "Runs when the Cursor background agent environment starts.",
-            ));
+            unit.push(
+                Finding::new(
+                    "agent/cursor-environment-command",
+                    rel,
+                    format!("{key} command"),
+                    cmd,
+                    Severity::Immediate,
+                    "Runs when the Cursor background agent environment starts.",
+                )
+                .at(locate::json(text, &[Seg::Key(key)])),
+            );
         }
     }
 }
 
 /// A checked-in allowlist that pre-approves shell access is not itself an
 /// execution path, but it removes the prompt that would have caught one.
-fn scan_permissions(doc: &Value, rel: &str, unit: &mut ScanUnit) {
+fn scan_permissions(doc: &Value, text: &str, rel: &str, unit: &mut ScanUnit) {
     let Some(allow) = doc
         .get("permissions")
         .and_then(|p| p.get("allow"))
@@ -215,21 +257,32 @@ fn scan_permissions(doc: &Value, rel: &str, unit: &mut ScanUnit) {
         return;
     };
 
-    for entry in allow {
-        let Some(text) = entry.as_str() else { continue };
-        let broad = text == "Bash"
-            || text.starts_with("Bash(*")
-            || text.contains(":*)")
-            || text == "Bash(*)";
+    for (index, entry) in allow.iter().enumerate() {
+        let Some(rule) = entry.as_str() else { continue };
+        let broad = rule == "Bash"
+            || rule.starts_with("Bash(*")
+            || rule.contains(":*)")
+            || rule == "Bash(*)";
         if broad {
-            unit.push(Finding::new(
-                "agent/broad-permission-allow",
-                rel,
-                "permissions.allow",
+            let at = locate::json(
                 text,
-                Severity::Note,
-                "Pre-approves shell commands, removing the prompt that would surface one.",
-            ));
+                &[
+                    Seg::Key("permissions"),
+                    Seg::Key("allow"),
+                    Seg::Index(index),
+                ],
+            );
+            unit.push(
+                Finding::new(
+                    "agent/broad-permission-allow",
+                    rel,
+                    "permissions.allow",
+                    rule,
+                    Severity::Note,
+                    "Pre-approves shell commands, removing the prompt that would surface one.",
+                )
+                .at(at),
+            );
         }
     }
 }

@@ -7,7 +7,8 @@ on for every 1.x release, and what counts as breaking it. A breaking change
 means 2.0.0; nothing on this page changes in a minor or patch release.
 
 Every sentence below that a machine could check is checked by a test in
-`tests/contract.rs`, `tests/sarif_schema.rs` or `tests/hostile_output.rs`.
+`tests/contract.rs`, `tests/sarif_schema.rs`, `tests/hostile_output.rs`,
+`tests/commands.rs` or `tests/red_team_1_1.rs`.
 
 ## Exit codes
 
@@ -24,6 +25,35 @@ Every sentence below that a machine could check is checked by a test in
 - The exit code does not depend on the output format. `--json`, `--sarif`,
   `--quiet` and the default view exit the same way on the same tree.
 - Findings silenced by an ignore file do not count towards `1`.
+- The menu that follows a report on a terminal does not change the exit code.
+
+The commands added in 1.1 use the same three codes:
+
+| Command | Exit code |
+|---|---|
+| `why`, `save` | The scan's. `2` also when there is no finding with that number, or the report cannot be written. |
+| `show` | The one the saved scan stands for. `2` when the file is altered, was written on another computer or is not a report; nothing goes to stdout then. |
+| `key`, `key export` | `0`, or `2` when there is no key or the file does not open. |
+| `rules`, `web`, `help` | `0` |
+
+## Without a terminal
+
+- A scan never asks, never waits for stdin, never shows the menu or the loading
+  bar, and writes no file. With stdin or stdout redirected, or `CI` set, there is
+  no menu; with stderr redirected, no loading bar.
+- `save` and `key export` need `--yes` when there is no terminal to ask on.
+  Without it they exit `2` and write nothing.
+
+## Commands and folder names
+
+`why`, `save`, `show`, `key`, `rules`, `web` and `help` are commands when they
+are the first argument. In 1.0, which had no commands, `onopen web` scanned a
+folder called `web`; since 1.1 it is the command. If that folder exists, a
+terminal gets a note on stderr, and a script with no terminal gets exit `2` and
+no scan, so it cannot pass by accident. **A script that scans a folder with one of those names must write
+`onopen ./web`**, which works in every version. This is the one case where a 1.0
+command line means something else in 1.1. After an option
+(`onopen --json web`) or after `--`, the word is still a path.
 
 ## `--json`
 
@@ -33,8 +63,11 @@ whole of 1.x; `version` is the version of onopen that wrote it.
 
 What a consumer can rely on:
 
-- Every field in the schema is present in every document, including on a
-  clean scan (empty arrays, zero counts).
+- Every field the schema marks as required is present in every document,
+  including on a clean scan (empty arrays, zero counts).
+- Added in 1.1.0, on each finding: `line` and `column` (from 1, together, absent
+  when the finding has no line), `section`, `project` (`.` for the root),
+  `plain`, and `command_does` (absent when no known pattern matched).
 - `severity` is one of `immediate`, `deferred`, `note`.
 - `rule` is a stable identifier such as `vscode/task-run-on-folder-open`.
 - `file` is relative to the scanned root, uses `/` separators, and is the
@@ -63,6 +96,9 @@ SARIF 2.1.0, validated in the test suite against the unedited OASIS schema
 - One `result` per finding, with `ruleId` = the finding's `rule` and `level`
   mapped from severity: `immediate` → `error`, `deferred` → `warning`,
   `note` → `note`.
+- Since 1.1.0 a result whose finding has a line carries
+  `physicalLocation.region` with `startLine` and `startColumn`,
+  counted in Unicode code points (`columnKind`).
 - Silenced findings are **included**, carrying
   `suppressions: [{ "kind": "external" }]`. They are never dropped.
 - A file that could not be read is a result under the rule
@@ -80,6 +116,19 @@ SARIF 2.1.0, validated in the test suite against the unedited OASIS schema
   characters is byte for byte what 0.5.x wrote, so existing code scanning
   alerts keep their file. Until 1.0.0 it was written raw, which let a `#`,
   `?`, `:`, space or non-ASCII name produce an invalid or misleading URI.
+
+## `.onopen` reports
+
+The file `onopen save` writes is described by
+[`docs/ONOPEN-FORMAT.md`](ONOPEN-FORMAT.md), and the document inside it by
+[`docs/schema/onopen-report-v1.json`](schema/onopen-report-v1.json).
+
+- A report written by any 1.x release opens in every later 1.x release, on the
+  computer that wrote it or with its key.
+- The document only gains fields within format version 1. A change that an
+  existing reader could not follow gets a new version number, which older
+  readers refuse by name instead of misreading.
+- A report that was changed is never shown, in whole or in part.
 
 ## Terminal output
 
@@ -117,7 +166,8 @@ Not breaking — may happen in any 1.x release:
   a pipeline needs identical results.
 - Moving an existing finding to a different severity when the old one was
   wrong. This is a fix, and it is always listed in the CHANGELOG.
-- The wording of `note`, `reason`, `message.text`, rule descriptions and
+- The wording of `note`, `plain`, `command_does`, `reason`, `message.text`, rule descriptions and
   everything in the terminal view.
 - The order of findings, of results and of object keys.
-- New command-line flags.
+- New command-line flags and new commands. `onopen ./name` always means the
+  folder.

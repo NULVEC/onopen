@@ -60,6 +60,40 @@ impl Rule {
     }
 }
 
+/// A path pattern that matches `file` and nothing else, for a line of
+/// `.onopenignore`. Glob characters are put in a class of one (`[*]`) rather
+/// than escaped with a backslash, which globset reads differently per
+/// platform. `None` for a path a line cannot carry: whitespace splits the
+/// fields, ` #` starts the comment, a backslash means something different to
+/// globset on each platform, and control characters have no place in a file
+/// someone reads.
+pub fn glob_for(file: &str) -> Option<String> {
+    let unwritable = |c: char| c.is_whitespace() || c.is_control() || c == '\\';
+    if file.is_empty() || file.chars().any(unwritable) {
+        return None;
+    }
+    let mut out = String::with_capacity(file.len());
+    for c in file.chars() {
+        match c {
+            '*' | '?' | '[' | ']' | '{' | '}' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// The `.onopenignore` line that silences one finding: its rule, its exact
+/// path and why. `None` when the path cannot be written as a pattern.
+pub fn ignore_line(finding: &Finding, why: &str) -> Option<String> {
+    let path = glob_for(&finding.file)?;
+    let why: String = why.chars().filter(|c| !c.is_control()).collect();
+    Some(format!("{}  {path}  # {why}", finding.rule))
+}
+
 #[derive(Debug, Default)]
 pub struct Suppressions {
     rules: Vec<Rule>,
@@ -204,6 +238,25 @@ mod tests {
             Severity::Immediate,
             "note",
         )
+    }
+
+    #[test]
+    fn an_ignore_line_silences_exactly_its_own_file() {
+        for file in [
+            "a/.vscode/tasks.json",
+            "we*rd/[x]/{a,b}?.json",
+            "odd!/name.json",
+        ] {
+            let target = finding("vscode/task-run-on-folder-open", file);
+            let line = ignore_line(&target, "silenced with onopen").unwrap();
+            let s = Suppressions::parse(&line).unwrap();
+            assert!(s.matching_line(&target).is_some(), "{line}");
+            let other = finding("vscode/task-run-on-folder-open", "we-rd/x/a.json");
+            assert!(s.matching_line(&other).is_none(), "{line}");
+        }
+        assert!(glob_for("has space/tasks.json").is_none());
+        assert!(glob_for("tab\there").is_none());
+        assert!(glob_for("back\\slash.json").is_none());
     }
 
     #[test]

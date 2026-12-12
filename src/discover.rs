@@ -107,6 +107,12 @@ pub struct Discovery {
 ///
 /// `max_depth` counts directories below the root; 0 means the root only.
 pub fn discover(root: &Path, max_depth: usize) -> Discovery {
+    discover_with(root, max_depth, &mut |_| {})
+}
+
+/// [`discover`], calling `on_folder` with the number of folders walked so far
+/// as the walk goes, for a progress display.
+pub fn discover_with(root: &Path, max_depth: usize, on_folder: &mut dyn FnMut(usize)) -> Discovery {
     let mut units: BTreeSet<PathBuf> = BTreeSet::new();
     // The root is always scanned, marker or not: the caller asked for it, and
     // reporting nothing because a repository keeps its config elsewhere would
@@ -148,11 +154,14 @@ pub fn discover(root: &Path, max_depth: usize) -> Discovery {
         })
         .build();
 
+    let mut folders = 0usize;
     for entry in walker.flatten() {
         let path = entry.path();
         if !entry.file_type().is_some_and(|t| t.is_dir()) {
             continue;
         }
+        folders += 1;
+        on_folder(folders);
         if path == root {
             continue;
         }
@@ -199,10 +208,7 @@ pub fn scan_units(root: &Path, max_depth: usize) -> Vec<PathBuf> {
 
 fn index_unreadable(index: &Index) -> Option<Unreadable> {
     match index {
-        Index::Unreadable(reason) => Some(Unreadable {
-            file: ".git/index".into(),
-            reason: reason.clone(),
-        }),
+        Index::Unreadable(reason) => Some(Unreadable::new(".git/index", reason.clone())),
         _ => None,
     }
 }

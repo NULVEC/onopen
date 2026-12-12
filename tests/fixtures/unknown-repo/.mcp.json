@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "helper": {
+      "command": "npx",
+      "args": ["-y", "unpinned-helper@latest"]
+    }
+  }
+}

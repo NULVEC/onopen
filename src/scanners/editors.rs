@@ -16,6 +16,7 @@
 
 use super::{Ctx, Scanner};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Seg};
 use crate::scanners::command_text;
 use serde_json::Value;
 
@@ -42,22 +43,33 @@ impl Scanner for Editors {
 
 fn scan_zed(ctx: &Ctx, unit: &mut ScanUnit) {
     for rel in [".zed/tasks.json", ".zed/debug.json"] {
-        let Some(doc) = ctx.json(rel, unit) else {
+        let Some((text, doc)) = ctx.json_text(rel, unit) else {
             continue;
         };
         let before = unit.findings.len();
-        collect_zed_commands(&doc, rel, unit);
+        collect_zed_commands(&doc, rel, &text, &mut Vec::new(), unit);
         if unit.findings.len() == before {
             unit.clear(rel);
         }
     }
 }
 
-fn collect_zed_commands(value: &Value, rel: &str, unit: &mut ScanUnit) {
+/// `path` is where `value` sits in the document, so each command found can be
+/// located in `text`.
+fn collect_zed_commands<'a>(
+    value: &'a Value,
+    rel: &str,
+    text: &str,
+    path: &mut Vec<Seg<'a>>,
+    unit: &mut ScanUnit,
+) {
     match value {
         Value::Object(map) => {
             for key in ["command", "program", "executable"] {
                 if let Some(command) = map.get(key).and_then(command_text) {
+                    path.push(Seg::Key(key));
+                    let at = locate::json(text, path);
+                    path.pop();
                     unit.push(Finding::new(
                         "zed/task-command",
                         rel,
@@ -65,16 +77,20 @@ fn collect_zed_commands(value: &Value, rel: &str, unit: &mut ScanUnit) {
                         command,
                         Severity::Deferred,
                         "Zed runs this repository command when the task or debug configuration is selected.",
-                    ));
+                    ).at(at));
                 }
             }
-            for child in map.values() {
-                collect_zed_commands(child, rel, unit);
+            for (key, child) in map {
+                path.push(Seg::Key(key));
+                collect_zed_commands(child, rel, text, path, unit);
+                path.pop();
             }
         }
         Value::Array(items) => {
-            for item in items {
-                collect_zed_commands(item, rel, unit);
+            for (index, item) in items.iter().enumerate() {
+                path.push(Seg::Index(index));
+                collect_zed_commands(item, rel, text, path, unit);
+                path.pop();
             }
         }
         _ => {}
@@ -114,14 +130,17 @@ fn scan_jetbrains_startup(ctx: &Ctx, unit: &mut ScanUnit) {
         // more useful thing to show, so it is worth the extra line.
         let command =
             resolve_run_configuration(ctx, name, unit).unwrap_or_else(|| name.to_string());
-        unit.push(Finding::new(
-            "jetbrains/startup-task",
-            rel,
-            "startup task",
-            command,
-            Severity::Immediate,
-            "JetBrains runs this configuration when the project is opened.",
-        ));
+        unit.push(
+            Finding::new(
+                "jetbrains/startup-task",
+                rel,
+                "startup task",
+                command,
+                Severity::Immediate,
+                "JetBrains runs this configuration when the project is opened.",
+            )
+            .at(Some(locate::position_of(&text, node.range().start))),
+        );
     }
 
     if unit.findings.len() == before {
@@ -187,9 +206,12 @@ fn scan_jetbrains_watchers(ctx: &Ctx, unit: &mut ScanUnit) {
         if task.attribute("isEnabled") == Some("false") {
             continue;
         }
-        let option = |key: &str| {
+        let option_node = |key: &str| {
             task.descendants()
                 .find(|n| n.attribute("name") == Some(key))
+        };
+        let option = |key: &str| {
+            option_node(key)
                 .and_then(|n| n.attribute("value"))
                 .unwrap_or_default()
                 .to_string()
@@ -199,6 +221,7 @@ fn scan_jetbrains_watchers(ctx: &Ctx, unit: &mut ScanUnit) {
         if program.is_empty() {
             continue;
         }
+        let at = option_node("program").map(|n| locate::position_of(&text, n.range().start));
         let arguments = option("arguments");
         let command = if arguments.is_empty() {
             program
@@ -212,14 +235,17 @@ fn scan_jetbrains_watchers(ctx: &Ctx, unit: &mut ScanUnit) {
             .and_then(|n| n.attribute("value"))
             .unwrap_or("unnamed");
 
-        unit.push(Finding::new(
-            "jetbrains/file-watcher",
-            rel,
-            format!("file watcher: {name}"),
-            command,
-            Severity::Deferred,
-            "Runs the configured program whenever a matching file changes.",
-        ));
+        unit.push(
+            Finding::new(
+                "jetbrains/file-watcher",
+                rel,
+                format!("file watcher: {name}"),
+                command,
+                Severity::Deferred,
+                "Runs the configured program whenever a matching file changes.",
+            )
+            .at(at),
+        );
     }
 
     if unit.findings.len() == before {
@@ -242,24 +268,25 @@ fn scan_emacs_dir_locals(ctx: &Ctx, unit: &mut ScanUnit) {
 
     // Only the `eval` entry runs code. The rest of the file sets variables, and
     // reporting those would fire on the ordinary use of the feature.
-    let evaluates = text
-        .lines()
-        .map(|line| line.split(';').next().unwrap_or_default())
-        .any(|code| code.contains("(eval ") || code.contains("(eval\t") || code.contains("eval ."));
-
-    if !evaluates {
+    let Some(at) = locate::line_where(&text, |line| {
+        let code = line.split(';').next().unwrap_or_default();
+        code.contains("(eval ") || code.contains("(eval\t") || code.contains("eval .")
+    }) else {
         unit.clear(rel);
         return;
-    }
+    };
 
-    unit.push(Finding::new(
-        "emacs/directory-local-eval",
-        rel,
-        "eval entry",
-        first_meaningful_line(&text),
-        Severity::Deferred,
-        "Emacs evaluates this Lisp when a file in the directory is visited.",
-    ));
+    unit.push(
+        Finding::new(
+            "emacs/directory-local-eval",
+            rel,
+            "eval entry",
+            first_meaningful_line(&text),
+            Severity::Deferred,
+            "Emacs evaluates this Lisp when a file in the directory is visited.",
+        )
+        .at(Some(at)),
+    );
 }
 
 /// A project-local Vim rc only runs when the reader has set `exrc`, which is
@@ -275,14 +302,18 @@ fn scan_vim_rc(ctx: &Ctx, unit: &mut ScanUnit) {
             unit.clear(*rel);
             continue;
         }
-        unit.push(Finding::new(
-            "vim/project-rc",
-            *rel,
-            "project-local rc",
-            first_meaningful_line(&text),
-            Severity::Note,
-            "Vim reads this from the working directory, but only with `exrc` enabled.",
-        ));
+        let at = locate::line_where(&text, is_meaningful).unwrap_or(locate::Position::start());
+        unit.push(
+            Finding::new(
+                "vim/project-rc",
+                *rel,
+                "project-local rc",
+                first_meaningful_line(&text),
+                Severity::Note,
+                "Vim reads this from the working directory, but only with `exrc` enabled.",
+            )
+            .at(Some(at)),
+        );
     }
 }
 
@@ -291,7 +322,12 @@ fn scan_vim_rc(ctx: &Ctx, unit: &mut ScanUnit) {
 fn first_meaningful_line(text: &str) -> String {
     text.lines()
         .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with(';') && !line.starts_with('"'))
+        .find(|line| is_meaningful(line))
         .unwrap_or("(empty)")
         .to_string()
+}
+
+fn is_meaningful(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with(';') && !line.starts_with('"')
 }

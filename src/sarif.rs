@@ -137,6 +137,15 @@ fn result(finding: &Finding, suppressed: bool) -> Value {
         }],
     });
 
+    if let Some(position) = finding.position() {
+        // Code scanning puts the alert on this line of the diff instead of on
+        // the top of the file.
+        value["locations"][0]["physicalLocation"]["region"] = json!({
+            "startLine": position.line,
+            "startColumn": position.column,
+        });
+    }
+
     if suppressed {
         // `external` is the honest kind: the decision lives in .onopenignore,
         // not in the scanned file.
@@ -170,6 +179,8 @@ pub fn render(report: &Report) -> String {
                     "rules": rules(report),
                 }
             },
+            // `startColumn` counts characters, as `column` in --json does.
+            "columnKind": "unicodeCodePoints",
             "results": results,
         }],
     });
@@ -279,6 +290,33 @@ mod tests {
         ] {
             assert_eq!(uri(path), path);
         }
+    }
+
+    #[test]
+    fn a_located_finding_carries_its_region_and_an_unlocated_one_none() {
+        use crate::locate::Position;
+        let located = finding("a/x", "x.json", Severity::Immediate).at(Some(Position {
+            line: 12,
+            column: 7,
+        }));
+        let doc = parse(&report_with(
+            vec![located, finding("b/y", "y.json", Severity::Immediate)],
+            vec![],
+        ));
+        let results = doc["runs"][0]["results"].as_array().unwrap();
+        let region = |rule: &str| {
+            results.iter().find(|r| r["ruleId"] == rule).unwrap()["locations"][0]
+                ["physicalLocation"]
+                .get("region")
+                .cloned()
+        };
+        let a = region("a/x").expect("a located finding has a region");
+        assert_eq!(a["startLine"], 12);
+        assert_eq!(a["startColumn"], 7);
+        assert!(
+            region("b/y").is_none(),
+            "no line means no region, not line 0"
+        );
     }
 
     #[test]

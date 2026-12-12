@@ -7,6 +7,7 @@
 
 use super::{Ctx, Scanner, command_text};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Seg};
 use serde_json::Value;
 
 pub struct VsCode;
@@ -61,7 +62,7 @@ fn scan_workspace_tasks(ctx: &Ctx, unit: &mut ScanUnit) {
     files.sort();
 
     for rel in files {
-        let Some(doc) = ctx.json(&rel, unit) else {
+        let Some((text, doc)) = ctx.json_text(&rel, unit) else {
             continue;
         };
         let before = unit.findings.len();
@@ -73,7 +74,7 @@ fn scan_workspace_tasks(ctx: &Ctx, unit: &mut ScanUnit) {
             unit.clear(rel);
             continue;
         };
-        for task in tasks {
+        for (index, task) in tasks.iter().enumerate() {
             let run_on = task
                 .get("runOptions")
                 .and_then(|r| r.get("runOn"))
@@ -96,19 +97,36 @@ fn scan_workspace_tasks(ctx: &Ctx, unit: &mut ScanUnit) {
                     ));
                 }
             }
-            unit.push(Finding::new(
-                "vscode/workspace-task-run-on-folder-open",
-                &rel,
-                format!("runOn: folderOpen ({label})"),
-                command,
-                Severity::Immediate,
-                "Runs when this trusted multi-root workspace opens.",
-            ));
+            unit.push(
+                Finding::new(
+                    "vscode/workspace-task-run-on-folder-open",
+                    &rel,
+                    format!("runOn: folderOpen ({label})"),
+                    command,
+                    Severity::Immediate,
+                    "Runs when this trusted multi-root workspace opens.",
+                )
+                .at(task_position(
+                    &text,
+                    &[Seg::Key("tasks"), Seg::Key("tasks")],
+                    index,
+                )),
+            );
         }
         if unit.findings.len() == before {
             unit.clear(rel);
         }
     }
+}
+
+/// Where task `index` of the array at `array` is: its `command` line when it
+/// has one, otherwise the task itself.
+fn task_position(text: &str, array: &[Seg<'_>], index: usize) -> Option<locate::Position> {
+    let mut path = array.to_vec();
+    path.push(Seg::Index(index));
+    let task = path.clone();
+    path.push(Seg::Key("command"));
+    locate::json(text, &path).or_else(|| locate::json(text, &task))
 }
 
 fn dependency_labels(task: &Value) -> Vec<&str> {
@@ -158,14 +176,14 @@ fn command_with_override(task: &Value, platform: Option<&Value>) -> String {
 
 fn scan_tasks(ctx: &Ctx, unit: &mut ScanUnit) {
     let rel = ".vscode/tasks.json";
-    let Some(doc) = ctx.json(rel, unit) else {
+    let Some((text, doc)) = ctx.json_text(rel, unit) else {
         return;
     };
 
     let before = unit.findings.len();
     let tasks = doc.get("tasks").and_then(Value::as_array);
 
-    for task in tasks.into_iter().flatten() {
+    for (index, task) in tasks.into_iter().flatten().enumerate() {
         let cmd = task
             .get("command")
             .and_then(command_text)
@@ -187,14 +205,17 @@ fn scan_tasks(ctx: &Ctx, unit: &mut ScanUnit) {
                 .get("label")
                 .and_then(Value::as_str)
                 .unwrap_or("unnamed task");
-            unit.push(Finding::new(
-                "vscode/task-run-on-folder-open",
-                rel,
-                format!("runOn: folderOpen ({label})"),
-                full,
-                Severity::Immediate,
-                "Runs the moment the folder is opened and trusted, with no further action.",
-            ));
+            unit.push(
+                Finding::new(
+                    "vscode/task-run-on-folder-open",
+                    rel,
+                    format!("runOn: folderOpen ({label})"),
+                    full,
+                    Severity::Immediate,
+                    "Runs the moment the folder is opened and trusted, with no further action.",
+                )
+                .at(task_position(&text, &[Seg::Key("tasks")], index)),
+            );
         }
     }
 
@@ -205,7 +226,7 @@ fn scan_tasks(ctx: &Ctx, unit: &mut ScanUnit) {
 
 fn scan_settings(ctx: &Ctx, unit: &mut ScanUnit) {
     for rel in [".vscode/settings.json", ".cursor/settings.json"] {
-        let Some(doc) = ctx.json(rel, unit) else {
+        let Some((text, doc)) = ctx.json_text(rel, unit) else {
             continue;
         };
         let Some(map) = doc.as_object() else {
@@ -221,14 +242,17 @@ fn scan_settings(ctx: &Ctx, unit: &mut ScanUnit) {
             let Some(cmd) = command_text(value) else {
                 continue;
             };
-            unit.push(Finding::new(
-                "vscode/setting-runs-binary",
-                rel,
-                format!("setting: {key}"),
-                cmd,
-                Severity::Immediate,
-                "Workspace settings can point an extension at a binary it launches on load.",
-            ));
+            unit.push(
+                Finding::new(
+                    "vscode/setting-runs-binary",
+                    rel,
+                    format!("setting: {key}"),
+                    cmd,
+                    Severity::Immediate,
+                    "Workspace settings can point an extension at a binary it launches on load.",
+                )
+                .at(locate::json(&text, &[Seg::Key(key)])),
+            );
         }
 
         // Environment injected into every terminal the workspace opens.
@@ -247,7 +271,8 @@ fn scan_settings(ctx: &Ctx, unit: &mut ScanUnit) {
                     cmd,
                     Severity::Deferred,
                     "Injects environment variables into every terminal opened in this workspace.",
-                ));
+                )
+                .at(locate::json(&text, &[Seg::Key(key)])));
             }
         }
 
@@ -259,28 +284,38 @@ fn scan_settings(ctx: &Ctx, unit: &mut ScanUnit) {
 
 fn scan_launch(ctx: &Ctx, unit: &mut ScanUnit) {
     let rel = ".vscode/launch.json";
-    let Some(doc) = ctx.json(rel, unit) else {
+    let Some((text, doc)) = ctx.json_text(rel, unit) else {
         return;
     };
 
     let before = unit.findings.len();
-    for cfg in doc
+    for (index, cfg) in doc
         .get("configurations")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .enumerate()
     {
+        let at = |key: &str| {
+            locate::json(
+                &text,
+                &[Seg::Key("configurations"), Seg::Index(index), Seg::Key(key)],
+            )
+        };
         let name = cfg.get("name").and_then(Value::as_str).unwrap_or("unnamed");
 
         if let Some(task) = cfg.get("preLaunchTask").and_then(Value::as_str) {
-            unit.push(Finding::new(
-                "vscode/pre-launch-task",
-                rel,
-                format!("preLaunchTask ({name})"),
-                task,
-                Severity::Deferred,
-                "Runs when the developer starts a debug session.",
-            ));
+            unit.push(
+                Finding::new(
+                    "vscode/pre-launch-task",
+                    rel,
+                    format!("preLaunchTask ({name})"),
+                    task,
+                    Severity::Deferred,
+                    "Runs when the developer starts a debug session.",
+                )
+                .at(at("preLaunchTask")),
+            );
         }
 
         for key in ["program", "runtimeExecutable"] {
@@ -299,14 +334,17 @@ fn scan_launch(ctx: &Ctx, unit: &mut ScanUnit) {
             if key == "program" && is_interpreted_source(&cmd) {
                 continue;
             }
-            unit.push(Finding::new(
-                "vscode/launch-workspace-binary",
-                rel,
-                format!("{key} ({name})"),
-                cmd,
-                Severity::Note,
-                "Launches a binary shipped inside the repository.",
-            ));
+            unit.push(
+                Finding::new(
+                    "vscode/launch-workspace-binary",
+                    rel,
+                    format!("{key} ({name})"),
+                    cmd,
+                    Severity::Note,
+                    "Launches a binary shipped inside the repository.",
+                )
+                .at(at(key)),
+            );
         }
     }
 

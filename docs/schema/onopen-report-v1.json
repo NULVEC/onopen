@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/NULVEC/onopen/blob/main/docs/schema/onopen-report-v1.json",
+  "title": "onopen .onopen report document, format 1",
+  "description": "The JSON document inside a .onopen file, after the ONOPEN-REPORT/1 line of the decrypted plaintext. See docs/ONOPEN-FORMAT.md. New properties may be added without changing format.",
+  "type": "object",
+  "required": ["format", "onopen", "scanned_at", "root", "projects", "sections", "findings", "unreadable", "summary"],
+  "properties": {
+    "format": { "const": 1 },
+    "onopen": { "type": "string", "description": "Version of onopen that wrote the file." },
+    "scanned_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "root": { "type": "string", "description": "Name of the scanned folder only, never a path." },
+    "projects": { "type": "array", "items": { "type": "string" } },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "immediate", "deferred", "note"],
+        "properties": {
+          "id": { "enum": ["editor", "agents", "packages", "git", "environment", "other"] },
+          "label": { "type": "string" },
+          "immediate": { "type": "integer", "minimum": 0 },
+          "deferred": { "type": "integer", "minimum": 0 },
+          "note": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "severity", "moment", "section", "project", "tool", "file", "trigger", "command", "plain", "command_does", "note", "excerpt"],
+        "properties": {
+          "rule": { "type": "string" },
+          "severity": { "enum": ["immediate", "deferred", "note"] },
+          "moment": { "enum": ["open", "install", "commit", "use"] },
+          "section": { "enum": ["editor", "agents", "packages", "git", "environment", "other"] },
+          "project": { "type": "string" },
+          "tool": { "type": "string" },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "column": { "type": "integer", "minimum": 1 },
+          "trigger": { "type": "string", "description": "Secret-looking values masked as ••••••." },
+          "command": { "type": "string", "description": "Secret-looking values masked as ••••••." },
+          "plain": { "type": "string" },
+          "command_does": { "type": "array", "items": { "type": "string" } },
+          "note": { "type": "string" },
+          "excerpt": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "object",
+              "required": ["line", "text"],
+              "properties": {
+                "line": { "type": "integer", "minimum": 1 },
+                "text": { "type": "string", "maxLength": 240 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unreadable": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "reason"],
+        "properties": { "file": { "type": "string" }, "reason": { "type": "string" } }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["immediate", "deferred", "note", "files_cleared", "suppressed", "unreadable"],
+      "properties": {
+        "immediate": { "type": "integer", "minimum": 0 },
+        "deferred": { "type": "integer", "minimum": 0 },
+        "note": { "type": "integer", "minimum": 0 },
+        "files_cleared": { "type": "integer", "minimum": 0 },
+        "suppressed": { "type": "integer", "minimum": 0 },
+        "unreadable": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

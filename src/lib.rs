@@ -14,13 +14,21 @@
 //! ```
 
 pub mod discover;
+pub mod explain;
 pub mod finding;
 pub mod gitindex;
 pub mod jsonc;
+pub mod locate;
+pub mod machine_key;
+pub mod mask;
+pub mod menu;
+pub mod onopen_file;
+pub mod progress;
 pub mod report;
 pub mod safeparse;
 pub mod sarif;
 pub mod scanners;
+pub mod seal;
 pub mod suppress;
 pub mod visible;
 
@@ -88,6 +96,16 @@ pub fn scanner_ids() -> Vec<&'static str> {
 
 /// Inspect `root` and return everything the scanners found.
 pub fn scan(root: &Path, opts: &ScanOptions) -> Result<ScanUnit> {
+    scan_with_progress(root, opts, &mut |_| {})
+}
+
+/// [`scan`], reporting how far it has got through `progress` as it goes.
+/// The callback only observes; it cannot change what the scan finds.
+pub fn scan_with_progress(
+    root: &Path,
+    opts: &ScanOptions,
+    progress: &mut dyn FnMut(progress::Progress<'_>),
+) -> Result<ScanUnit> {
     if !root.is_dir() {
         bail!("{} is not a directory", root.display());
     }
@@ -111,7 +129,9 @@ pub fn scan(root: &Path, opts: &ScanOptions) -> Result<ScanUnit> {
 
     let mut unit = ScanUnit::default();
 
-    let discovery = discover::discover(root, opts.max_depth);
+    let discovery = discover::discover_with(root, opts.max_depth, &mut |folders| {
+        progress(progress::Progress::Searching { folders })
+    });
     // A repository whose index could not be read is one whose ignore rules
     // could not be checked against what is actually committed. Saying so is the
     // difference between a partial answer and a clean bill of health.
@@ -119,6 +139,8 @@ pub fn scan(root: &Path, opts: &ScanOptions) -> Result<ScanUnit> {
         unit.unreadable.push(entry);
     }
 
+    let total = discovery.units.len() * selected.len();
+    let mut done = 0usize;
     for unit_dir in discovery.units {
         let ctx = Ctx::within(&unit_dir, root);
         // Paths come back relative to the sub-project, so they get the
@@ -128,13 +150,35 @@ pub fn scan(root: &Path, opts: &ScanOptions) -> Result<ScanUnit> {
             .ok()
             .and_then(|p| normalize_display_path(&p.to_string_lossy()))
             .unwrap_or_default();
+        unit.projects.push(if prefix.is_empty() {
+            ".".to_string()
+        } else {
+            prefix.clone()
+        });
 
+        let shown = if prefix.is_empty() {
+            "."
+        } else {
+            prefix.as_str()
+        };
         for scanner in &selected {
+            progress(progress::Progress::Checking {
+                done,
+                total,
+                project: shown,
+            });
             let mut found = scanner.scan(&ctx);
+            done += 1;
             found.prefix_paths(&prefix);
             unit.merge(found);
         }
     }
+
+    progress(progress::Progress::Checking {
+        done,
+        total,
+        project: "",
+    });
 
     // Silencing happens once, at the end, against paths that already read from
     // the top of the scan — so an ignore pattern means the same thing whether

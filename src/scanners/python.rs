@@ -2,6 +2,7 @@
 
 use super::{Ctx, Scanner};
 use crate::finding::{Finding, ScanUnit, Severity};
+use crate::locate::{self, Seg};
 use walkdir::WalkDir;
 
 pub struct Python;
@@ -81,14 +82,18 @@ fn scan_pth_files(ctx: &Ctx, unit: &mut ScanUnit) {
             unit.clear(rel);
             continue;
         };
-        unit.push(Finding::new(
-            "python/pth-import",
-            rel,
-            "site .pth import",
-            preview,
-            Severity::Deferred,
-            "Python executes import lines in .pth files during site initialization.",
-        ));
+        let at = locate::line_where(&source, |line| line.trim().starts_with("import "));
+        unit.push(
+            Finding::new(
+                "python/pth-import",
+                rel,
+                "site .pth import",
+                preview,
+                Severity::Deferred,
+                "Python executes import lines in .pth files during site initialization.",
+            )
+            .at(at),
+        );
     }
 }
 
@@ -96,7 +101,12 @@ fn meaningful(source: &str) -> Option<&str> {
     source
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .find(|line| is_meaningful(line))
+}
+
+fn is_meaningful(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with('#')
 }
 
 fn scan_code_file(
@@ -112,7 +122,10 @@ fn scan_code_file(
         return;
     };
     if let Some(preview) = meaningful(&source) {
-        unit.push(Finding::new(rule, rel, trigger, preview, severity, note));
+        unit.push(
+            Finding::new(rule, rel, trigger, preview, severity, note)
+                .at(locate::line_where(&source, is_meaningful)),
+        );
     } else {
         unit.clear(rel);
     }
@@ -141,9 +154,13 @@ fn scan_pyproject(ctx: &Ctx, unit: &mut ScanUnit) {
                     .filter_map(toml::Value::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
+                let at = locate::toml(
+                    &source,
+                    &[Seg::Key("build-system"), Seg::Key("build-backend")],
+                );
                 unit.push(Finding::new("python/local-build-backend", rel, "local build backend",
                     format!("backend = {backend}; path = [{paths}]") , Severity::Immediate,
-                    "The build frontend imports this repository-local backend during build or installation."));
+                    "The build frontend imports this repository-local backend during build or installation.").at(at));
             }
         }
     }
@@ -181,14 +198,17 @@ fn scan_conftest(ctx: &Ctx, unit: &mut ScanUnit) {
             continue;
         };
         if let Some(preview) = meaningful(&source) {
-            unit.push(Finding::new(
-                "python/pytest-conftest",
-                &rel,
-                "imported by pytest",
-                preview,
-                Severity::Deferred,
-                "Pytest imports conftest.py during test collection.",
-            ));
+            unit.push(
+                Finding::new(
+                    "python/pytest-conftest",
+                    &rel,
+                    "imported by pytest",
+                    preview,
+                    Severity::Deferred,
+                    "Pytest imports conftest.py during test collection.",
+                )
+                .at(locate::line_where(&source, is_meaningful)),
+            );
         } else {
             unit.clear(rel);
         }

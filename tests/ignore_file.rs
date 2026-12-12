@@ -84,7 +84,7 @@ fn every_line_pulling_its_weight_reports_nothing_stale() {
 #[test]
 fn an_otherwise_clean_report_still_says_what_was_silenced() {
     // The whole argument for keeping suppressed findings rather than dropping
-    // them. A reader who sees "nothing executes on open" has to see, in the
+    // them. A reader who sees "Safe to open" has to see, in the
     // same breath, that something was hidden to get there.
     let dir = repo("clean-looking", "*  .vscode/**  # reviewed\n");
 
@@ -97,7 +97,7 @@ fn an_otherwise_clean_report_still_says_what_was_silenced() {
 
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
-        text.contains("nothing executes on open"),
+        text.contains("Safe to open — nothing runs by itself"),
         "expected a clean-looking report, got:\n{text}"
     );
     assert!(

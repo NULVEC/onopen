@@ -12,7 +12,7 @@ inputs:
     required: false
     default: "."
   version:
-    description: "Release of onopen to run. A tag like v1.0.0, or `latest`."
+    description: "Release of onopen to run. A tag like v1.1.0, or `latest`."
     required: false
     default: "latest"
   depth:
@@ -121,17 +121,20 @@ runs:
         SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
         set -uo pipefail
-        args=("${SCAN_PATH}" "--depth" "${DEPTH}")
+        args=("--depth" "${DEPTH}")
         if [ -n "${IGNORE_FILE}" ]; then
           args+=("--ignore-file" "${IGNORE_FILE}")
         fi
+        # Options first and the path after `--`: a directory called `web` or
+        # `save` is then a directory, not the onopen command of that name.
+        path=("--" "${SCAN_PATH}")
 
         # Human output into the log so the run is readable on its own, then
         # SARIF for the Security tab.
-        onopen "${args[@]}" --explain --no-fail
-        onopen "${args[@]}" --sarif --no-fail > "${SARIF_FILE}"
+        onopen "${args[@]}" --explain --no-fail "${path[@]}"
+        onopen "${args[@]}" --sarif --no-fail "${path[@]}" > "${SARIF_FILE}"
 
-        onopen "${args[@]}" --quiet > /dev/null 2>&1
+        onopen "${args[@]}" --quiet "${path[@]}" > /dev/null 2>&1
         code=$?
         echo "exit-code=${code}" >> "${GITHUB_OUTPUT}"
 

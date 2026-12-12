@@ -83,6 +83,34 @@
         "note": {
           "description": "One line on why this is an execution path. Wording may change.",
           "type": "string"
+        },
+        "line": {
+          "description": "Added in 1.1.0. Line of `file` the finding is on, from 1. Absent when the finding has no line.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "description": "Added in 1.1.0. Column on that line, from 1, in characters. Present only with `line`.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "section": {
+          "description": "Added in 1.1.0. Part of the repository the rule belongs to, derived from the rule id. Further ids may be added in 1.x.",
+          "type": "string",
+          "examples": ["editor", "agents", "packages", "git", "environment"]
+        },
+        "project": {
+          "description": "Added in 1.1.0. Sub-project the finding was found in, relative to the scanned root, `/`-separated; `.` for the root itself.",
+          "type": "string"
+        },
+        "plain": {
+          "description": "Added in 1.1.0. One fixed sentence per rule on what it means for the person opening the repository. Wording may change.",
+          "type": "string"
+        },
+        "command_does": {
+          "description": "Added in 1.1.0. What the command visibly does, from known patterns, one plain sentence each. Absent when no pattern matched. Wording may change.",
+          "type": "array",
+          "items": { "type": "string" }
         }
       }
     },
