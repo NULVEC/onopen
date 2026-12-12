@@ -625,6 +625,12 @@ fn read_report_file(file: &Path) -> Result<String> {
     if bytes.len() as u64 > MAX_REPORT_BYTES {
         bail!("{} is too large to be an onopen report", file.display());
     }
+    if bytes.starts_with(b"ONOPEN-REPORT/") {
+        // Broken bytes in a stamped report are damage, not another kind of
+        // file. The replacement character is no symbol of the alphabet, so the
+        // seal refuses it as altered.
+        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+    }
     String::from_utf8(bytes).map_err(|_| anyhow!("{} is not an onopen report", file.display()))
 }
 
@@ -894,7 +900,21 @@ fn hint(text: &str) {
     } else {
         ("", "")
     };
-    eprintln!("  {on}{text}{off}");
+    let width = if std::io::stderr().is_terminal() {
+        report::terminal_width().saturating_sub(2)
+    } else {
+        usize::MAX
+    };
+    for line in text.lines() {
+        // A line with its own deeper indent is there to be copied: keep it whole.
+        if line.starts_with("    ") {
+            eprintln!("{on}{line}{off}");
+            continue;
+        }
+        for part in report::wrap(line, width) {
+            eprintln!("  {on}{part}{off}");
+        }
+    }
 }
 
 /// Say what will happen, then ask y/N. `yes` answers for the person. With no
@@ -1002,7 +1022,23 @@ impl<'a> Session<'a> {
             } else {
                 ("", "", "")
             };
-            print!("  {bold}What now?{off}  {keys}\n  {dim}{help}{off}\n  › ");
+            let width = report::terminal_width();
+            // Two spaces part the keys; break there, never inside one.
+            let mut column = "  What now?".len();
+            print!("  {bold}What now?{off}");
+            for key in keys.split("  ") {
+                if column + 2 + key.len() > width {
+                    print!("\n           ");
+                    column = "           ".len();
+                }
+                print!("  {key}");
+                column += 2 + key.len();
+            }
+            println!();
+            for part in report::wrap(&help, width.saturating_sub(2)) {
+                println!("  {dim}{part}{off}");
+            }
+            print!("  › ");
             std::io::stdout().flush().ok();
 
             let mut line = String::new();
@@ -1138,7 +1174,8 @@ impl<'a> Session<'a> {
             }
             _ => {}
         }
-        let shown = visible(&path.display().to_string()).into_owned();
+        let plain = path.display().to_string();
+        let shown = visible(plain.trim_start_matches(r"\\?\")).into_owned();
         let what = format!(
             "Silence → adds this line to {shown}:\n    {}\n  Future scans hide this finding and still count it as silenced. Nothing else changes.",
             visible(&line)

@@ -254,6 +254,23 @@ fn rules_and_web_only_print() {
 }
 
 #[test]
+fn a_report_with_broken_bytes_is_altered_not_unknown() {
+    let (dir, home, file) = saved("broken-bytes");
+    let mut bytes = fs::read(&file).unwrap();
+    let end = bytes.len() - 2;
+    bytes[end] = b'X'; // the last byte of a three-byte symbol
+    fs::write(&file, bytes).unwrap();
+    let out = onopen(&dir, &home, &["show", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("ALTERED"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
 fn a_folder_named_like_a_command_is_reached_with_dot_slash() {
     let dir = scratch("shadow");
     let home = dir.join("home");

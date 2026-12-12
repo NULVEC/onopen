@@ -668,7 +668,7 @@ fn clean_lines(
 
 /// Break `text` into lines of at most `width` characters at spaces. A word
 /// longer than the line gets a line of its own rather than being cut.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
