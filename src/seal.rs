@@ -306,7 +306,7 @@ pub fn open_with_key(text: &str, key: &FileKey) -> Result<String, OpenError> {
     for c in parts.body.chars().filter(|c| !c.is_whitespace()) {
         let nibble = shuffle.decode(c).ok_or(OpenError::Altered)?;
         match high.take() {
-            Some(h) => sealed.push(h << 4 | nibble),
+            Some(h) => sealed.push((h << 4) | nibble),
             None => high = Some(nibble),
         }
     }
@@ -372,7 +372,7 @@ impl<'a> Parts<'a> {
         for (i, pair) in symbols.chunks(2).enumerate() {
             let hi = hex_symbol(pair[0]).ok_or(OpenError::Altered)?;
             let lo = hex_symbol(pair[1]).ok_or(OpenError::Altered)?;
-            bytes[i] = hi << 4 | lo;
+            bytes[i] = (hi << 4) | lo;
         }
         let header = Header::from_bytes(&bytes);
         if header.version != VERSION {
@@ -476,7 +476,12 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 pub fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|b| [b >> 4, b & 15])
+        .map(|n| DIGITS[usize::from(n)] as char)
+        .collect()
 }
 
 fn from_hex(hex: &str) -> Option<Vec<u8>> {
@@ -485,7 +490,7 @@ fn from_hex(hex: &str) -> Option<Vec<u8>> {
     }
     hex.as_bytes()
         .chunks(2)
-        .map(|p| Some(hex_value(p[0])? << 4 | hex_value(p[1])?))
+        .map(|p| Some((hex_value(p[0])? << 4) | hex_value(p[1])?))
         .collect()
 }
 
