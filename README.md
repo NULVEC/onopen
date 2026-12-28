@@ -13,7 +13,7 @@ Onopen answers one question and does nothing else:
 ```
 $ onopen ./unknown-repo
 
-  onopen 1.1.0  ./unknown-repo
+  onopen 1.1.1  ./unknown-repo
 
   ⚠ DON'T OPEN THIS YET — 4 things run by themselves
 
