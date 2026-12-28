@@ -387,6 +387,11 @@ fn ewah_bits(bytes: &[u8], limit: usize) -> Result<std::collections::BTreeSet<us
         return Err("split index bitmap is implausibly large".into());
     }
     let words = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    // The decoded bitmap must not exceed its declared bit size (already bounded
+    // against `limit` above); allow one 64-bit word of EWAH padding slack. This
+    // caps every allocation below BEFORE it happens, so a hostile control word
+    // cannot make us reserve a giant Vec<bool>.
+    let max_bits = bit_size.saturating_add(64);
     let mut pos = 8;
     let mut output = Vec::new();
     let mut consumed = 0usize;
@@ -412,7 +417,13 @@ fn ewah_bits(bytes: &[u8], limit: usize) -> Result<std::collections::BTreeSet<us
         let run_bits = running_len
             .checked_mul(64)
             .ok_or("EWAH run length overflow")?;
+        if output.len().saturating_add(run_bits) > max_bits {
+            return Err("EWAH run length exceeds declared bit size".into());
+        }
         output.extend(std::iter::repeat_n(running, run_bits));
+        if output.len().saturating_add(literals.saturating_mul(64)) > max_bits {
+            return Err("EWAH literal run exceeds declared bit size".into());
+        }
         for _ in 0..literals {
             let word = u64::from_be_bytes(
                 bytes
@@ -839,6 +850,22 @@ mod tests {
     fn reads_sparse_directory_entries() {
         let bytes = Builder::new(2).add("packages/api/").build();
         assert_eq!(parse(&bytes).unwrap(), vec!["packages/api/"]);
+    }
+
+    #[test]
+    fn an_ewah_run_longer_than_its_bitmap_is_refused_not_allocated() {
+        // A hostile split-index bitmap: one EWAH control word claims a run of
+        // 0x7FFF_FFFF 64-bit words (~137 billion bits). Before the fix the
+        // decoder reserved a Vec<bool> of that length (~137 GB) before any size
+        // check, aborting the whole scan under an out-of-memory. It must be
+        // rejected cheaply instead. (If this regresses, the test itself OOMs.)
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&64u32.to_be_bytes()); // declared bit size
+        bytes.extend_from_slice(&1u32.to_be_bytes()); // one control word
+        let control: u64 = 1 | (0x7FFF_FFFFu64 << 1); // running=1, giant run, 0 literals
+        bytes.extend_from_slice(&control.to_be_bytes());
+        bytes.extend_from_slice(&0u32.to_be_bytes()); // trailing rlw position
+        assert!(ewah_bits(&bytes, 16).is_err());
     }
 
     #[test]
