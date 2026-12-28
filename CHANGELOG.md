@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1
+
+A hardening fix for the one thing onopen does most: read a repository it does
+not trust. A crafted `.git` split-index could name an EWAH run so long that
+decoding it tried to allocate a bitmap of hundreds of gigabytes, aborting the
+scan before any size check ran — a denial of service, and worse inside CI. The
+decoder now bounds the bitmap against its declared size before expanding any
+run or literal, and a regression test exercises the split-index path the fuzzer
+never reached. No flags, JSON fields, SARIF mappings or exit codes change.
+
 ## 1.1.0
 
 1.0 answered "what runs?" in a form that suited people who already knew the
